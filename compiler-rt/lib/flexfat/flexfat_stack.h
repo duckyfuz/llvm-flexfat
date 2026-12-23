@@ -22,11 +22,4 @@
   stack.Unwind(__sanitizer::StackTrace::GetCurrentPc(), GET_CURRENT_FRAME(), \
                nullptr, common_flags()->fast_unwind_on_fatal)
 
-// Capture and immediately print the stack trace at the current call site.
-#define PRINT_CURRENT_STACK() \
-  {                           \
-    GET_STACK_TRACE_FATAL_HERE; \
-    stack.Print();            \
-  }
-
 #endif  // LF_STACK_H

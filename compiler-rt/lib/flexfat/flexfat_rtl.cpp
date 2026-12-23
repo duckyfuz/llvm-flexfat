@@ -12,12 +12,9 @@
 #include "flexfat_interface.h"
 #include "flexfat_stack.h"
 #include "sanitizer_common/sanitizer_allocator.h"
-#include "sanitizer_common/sanitizer_allocator_internal.h"
 #include "sanitizer_common/sanitizer_common.h"
 #include "sanitizer_common/sanitizer_flag_parser.h"
 #include "sanitizer_common/sanitizer_flags.h"
-#include "sanitizer_common/sanitizer_mutex.h"
-#include <stddef.h>
 #include <pthread.h>
 #if SANITIZER_LINUX
 #include "sanitizer_common/sanitizer_libc.h"
@@ -48,8 +45,6 @@ static atomic_uint32_t init_state;
 bool IsReady() {
   return atomic_load(&init_state, memory_order_acquire) == unsigned(InitState::Ready);
 }
-
-RegionInfo kRegions[kNumSizeClasses];
 
 // LowFat allocator state: the first word of a free slot is reserved.
 struct FreeBlock {
@@ -374,26 +369,14 @@ void Deallocate(void *ptr) {
   {
     RegionLock lock(region_allocators[region]);
 #ifdef FLEXFAT_TEMPORAL_TBI
-#if defined(FLEXFAT_TBI_LAST_BYTE) || defined(FLEXFAT_TBI_PRIOR_BYTE)
-    state.base = slot_base;
-    uptr slot_size = SizeClassToSize(region);
-    uptr region_start = GetRegionStart(region);
-    uptr min_base = region_start;
 #ifdef FLEXFAT_TBI_PRIOR_BYTE
-    min_base += slot_size;
+    // Slot zero's prior byte lies outside the region, so the allocator never
+    // hands that slot out. Reject forged frees of it.
+    if (slot_base < GetRegionStart(region) + SizeClassToSize(region))
+      state.base = slot_base;
+    else
 #endif
-    if (slot_base >= min_base &&
-        slot_base <= region_start + kRegionSize - slot_size) {
-#ifdef FLEXFAT_TBI_PRIOR_BYTE
-      state.entry = reinterpret_cast<u8 *>(slot_base - 1);
-#else
-      state.entry = reinterpret_cast<u8 *>(slot_base + slot_size - 1);
-#endif
-      state.generation = *state.entry;
-    }
-#else
-    state = LoadTemporalState((uptr)ptr);
-#endif
+      state = LoadTemporalState((uptr)ptr);
     valid = state.Matches((uptr)ptr);
 #endif
     if (valid) {
@@ -431,8 +414,6 @@ void __flexfat_init() {
 #endif
 
   __flexfat::InitSpatialTables();
-
-  __flexfat::InitRegionTable();
 
   if (!__flexfat::InitMemoryRegions()) {
     Printf("FLEXFAT initialization failed: fixed spatial regions\n");

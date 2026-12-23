@@ -74,7 +74,6 @@ constexpr uptr kMinSizeLog = FLEXFAT_MIN_SIZE_LOG;
 constexpr uptr kMinSize = 1ULL << kMinSizeLog;
 
 constexpr uptr kNumSizeClasses = FLEXFAT_NUM_SIZE_CLASSES;
-constexpr uptr kMaxSize = FLEXFAT_MAX_SIZE;
 
 #ifdef FLEXFAT_CUSTOM_CONFIG
 
@@ -92,9 +91,6 @@ inline uptr SizeClassToSize(uptr class_index) {
 }
 
 #else
-
-// Maximum allocation size (must be power of 2)
-constexpr uptr kMaxSizeLog = FLEXFAT_POW2_MAX_SIZE_LOG;
 
 // Size class index for a given size (rounded up to next power of 2)
 // Returns 0 for sizes <= 16, 1 for sizes 17-32, etc.
@@ -199,19 +195,6 @@ inline bool CheckBounds(uptr ptr, uptr access_size) {
   uptr size = SizeClassToSize(region);
   return CheckBoundsImpl(ptr, access_size, GetBaseForSize(ptr, size), size);
 }
-
-//===----------------------------------------------------------------------===//
-// Region Table (for lookup by region index)
-//===----------------------------------------------------------------------===//
-
-struct RegionInfo {
-  uptr size;      // Allocation size for this region
-  uptr alignment; // Alignment (same as size for FlexFat)
-};
-
-// This table is indexed by region number
-// Initialized in flexfat_rtl.cpp
-extern RegionInfo kRegions[kNumSizeClasses];
 
 } // namespace __flexfat
 
