@@ -35,25 +35,17 @@
 
 #include "../flexfat_layout.h"
 
-#include <assert.h>
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
-// --------------------------------------------------------------------------
-// Custom geometry comes from the shared compiler/runtime layout header.
-// --------------------------------------------------------------------------
-
-// 64 LowFat source classes need a 256 GiB region so the largest 64 GiB class
-// remains no greater than one quarter of a region.
-#define REGION_SIZE_LOG FLEXFAT_CUSTOM_REGION_SIZE_LOG
+// The geometry comes from the shared compiler/runtime layout header, which also
+// asserts that the managed regions and metadata tables fit the address space.
 #define REGION_SIZE FLEXFAT_CUSTOM_REGION_SIZE
 #define REGION_BASE FLEXFAT_REGION_BASE
-#define TABLES_BASE FLEXFAT_CUSTOM_TABLES_BASE
-#define TABLES_SIZE FLEXFAT_TABLES_SPAN
-#define MAX_SIZE_CLASSES 256
+#define MAX_SIZE_CLASSES                                                       \
+  ((int)((FLEXFAT_CUSTOM_TABLES_BASE - REGION_BASE) / REGION_SIZE))
 
 // Minimum alignment / granularity
 #define MIN_SIZE (1 << FLEXFAT_MIN_SIZE_LOG)
@@ -69,65 +61,23 @@ typedef unsigned __int128 u128;
 //   floor(P / S) ~= (P * M) >> 64
 // The precision checker below verifies the usable range inside a region.
 static uint64_t compute_magic(uint64_t S) {
-  if (S == 0)
-    return 0;
   u128 two64 = (u128)1 << 64;
   uint64_t q = (uint64_t)(two64 / S);
   uint64_t r = (uint64_t)(two64 % S);
   return q + (r != 0 ? 1 : 0); // ceil division
 }
 
-// Returns 1 if n is an exact power of two, 0 otherwise.
-static int is_pow2(uint64_t n) { return n != 0 && (n & (n - 1)) == 0; }
-
-static uint64_t recover_base(uint64_t ptr, uint64_t size, uint64_t magic) {
-  uint64_t quotient = (uint64_t)(((u128)ptr * magic) >> 64);
-  u128 product = (u128)quotient * size;
-  if (product > ptr)
-    --quotient;
-  return quotient * size;
-}
-
-static int check_point(uint64_t ptr, uint64_t size, uint64_t magic) {
-  return recover_base(ptr, size, magic) == (ptr / size) * size;
-}
-
 // M=ceil(2^64/S) never underestimates floor(P/S).  If M*S=2^64+d,
 // the uncorrected estimate is at most one too high when
 //   floor(P/S)*d + (S-1)*M < 2*2^64.
-// The single product comparison in recover_base then makes it exact.  Check
-// that inequality for the largest absolute address in the class region, and
-// also exercise both sides of the first and last quotient boundaries.
+// The single product comparison in base recovery then makes it exact. Check
+// that inequality for the largest absolute address in the class region.
 static int prove_reciprocal(uint64_t region_start, uint64_t size,
                             uint64_t magic) {
-  uint64_t region_end = region_start + REGION_SIZE;
   u128 two64 = (u128)1 << 64;
   u128 d = (u128)magic * size - two64;
-  uint64_t max_ptr = region_end - 1;
-  u128 upper = (u128)(max_ptr / size) * d + (u128)(size - 1) * magic;
-  if (upper >= (two64 << 1))
-    return 0;
-
-  uint64_t points[10];
-  int count = 0;
-  points[count++] = region_start;
-  points[count++] = max_ptr;
-  uint64_t first_boundary = ((region_start + size - 1) / size) * size;
-  uint64_t last_boundary = (max_ptr / size) * size;
-  uint64_t boundaries[2] = {first_boundary, last_boundary};
-  for (int i = 0; i < 2; ++i) {
-    uint64_t boundary = boundaries[i];
-    if (boundary > region_start)
-      points[count++] = boundary - 1;
-    if (boundary >= region_start && boundary < region_end)
-      points[count++] = boundary;
-    if (boundary < max_ptr)
-      points[count++] = boundary + 1;
-  }
-  for (int i = 0; i < count; ++i)
-    if (!check_point(points[i], size, magic))
-      return 0;
-  return 1;
+  uint64_t max_ptr = region_start + REGION_SIZE - 1;
+  return (u128)(max_ptr / size) * d + (u128)(size - 1) * magic < two64 << 1;
 }
 
 // --------------------------------------------------------------------------
@@ -224,17 +174,6 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  u128 managed_end = (u128)REGION_BASE + (u128)num_sizes * REGION_SIZE;
-  if (managed_end > TABLES_BASE) {
-    fprintf(stderr, "Error: managed regions overlap fixed metadata tables\n");
-    return 1;
-  }
-  if ((u128)TABLES_BASE + TABLES_SIZE > (u128)FLEXFAT_USER_ADDRESS_LIMIT) {
-    fprintf(stderr,
-            "Error: fixed metadata is outside the 48-bit address space\n");
-    return 1;
-  }
-
   // ---- Open output ----
   FILE *out = fopen(out_path, "w");
   if (!out) {
@@ -287,9 +226,8 @@ int main(int argc, char *argv[]) {
   for (int i = 0; i < num_sizes; i++) {
     fprintf(out,
             "    /* %3d */ UINT64_C(0x%016" PRIx64 ")%s  // size=%" PRIu64
-            "%s\n",
-            i, magics[i], (i < num_sizes - 1) ? "," : " ", sizes[i],
-            is_pow2(sizes[i]) ? " (POW2)" : "");
+            "\n",
+            i, magics[i], (i < num_sizes - 1) ? "," : " ", sizes[i]);
   }
   fprintf(out, "};\n\n");
 
@@ -320,18 +258,5 @@ int main(int argc, char *argv[]) {
 
   fprintf(stderr, "flexfat_config_gen: generated '%s' with %d size classes\n",
           out_path, num_sizes);
-
-  // Print summary table to stdout
-  printf("Size Class Table:\n");
-  printf("  %-5s  %-10s  %-6s  %-20s  %-20s\n", "Idx", "ReqSize", "POW2?",
-         "ClassSize", "Magic");
-  printf(
-      "  %s\n",
-      "---------------------------------------------------------------------");
-  for (int i = 0; i < num_sizes; i++) {
-    printf("  %-5d  %-10" PRIu64 "  %-6s  %-20" PRIu64 "  %#-20" PRIx64 "\n", i,
-           sizes[i], is_pow2(sizes[i]) ? "yes" : "no", sizes[i], magics[i]);
-  }
-
   return 0;
 }
