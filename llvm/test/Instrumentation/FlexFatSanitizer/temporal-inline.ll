@@ -42,7 +42,6 @@ define i8 @access(ptr %p) {
 ; POW2-LABEL: define i8 @access(
 ; POW2: %flexfat.class = sub i64
 ; POW2: %flexfat.managed = icmp ult i64
-; POW2: %flexfat.region = select i1 %flexfat.managed, i64 %flexfat.region.raw, i64 0
 ; POW2: %flexfat.managed.size = shl i64 1,
 ; POW2: %flexfat.size = select i1 %flexfat.managed, i64 %flexfat.managed.size, i64 -1
 ; POW2: %flexfat.mask = select i1 %flexfat.managed, i64 {{.*}}, i64 0

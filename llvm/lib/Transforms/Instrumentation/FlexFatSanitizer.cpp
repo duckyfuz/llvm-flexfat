@@ -103,7 +103,8 @@ struct CheckedOperand {
 struct GeometryRecord {
   Value *Tagged = nullptr;
   Value *Raw = nullptr;
-  Value *Index = nullptr;
+  Value *Index = nullptr; // Table modes only.
+  Value *Shift = nullptr; // log2(Size) for POW2 TBI, zero for foreign pointers.
   Value *Size = nullptr;
   Value *Base = nullptr;
   Value *Managed = nullptr;
@@ -489,20 +490,18 @@ GeometryRecord FlexFatSanitizer::emitGeometry(IRBuilder<> &B, Value *Ptr,
 #else
   if (Options.hasTBI()) {
     // Pow2 classes have size 2^(class+4). Derive immutable geometry from the
-    // region instead of reading the size and mask tables on each root. All
-    // foreign regions use the zero-index bias sentinel, including high ones.
+    // region instead of reading the size and mask tables on each root.
     Value *Region =
         B.CreateLShr(G.Raw, B.getInt64(RegionSizeLog), "flexfat.region.raw");
     Value *Class =
         B.CreateSub(Region, B.getInt64(ManagedTableBegin), "flexfat.class");
     G.Managed =
         B.CreateICmpULT(Class, B.getInt64(NumSizeClasses), "flexfat.managed");
-    G.Index =
-        B.CreateSelect(G.Managed, Region, B.getInt64(0), "flexfat.region");
-    Value *Shift = B.CreateSelect(G.Managed, B.CreateAdd(Class, B.getInt64(MinSizeLog)),
-                                  B.getInt64(0), "flexfat.size.shift");
+    G.Shift = B.CreateSelect(G.Managed,
+                             B.CreateAdd(Class, B.getInt64(MinSizeLog)),
+                             B.getInt64(0), "flexfat.size.shift");
     Value *ManagedSize =
-        B.CreateShl(B.getInt64(1), Shift, "flexfat.managed.size");
+        B.CreateShl(B.getInt64(1), G.Shift, "flexfat.managed.size");
     G.Size =
         B.CreateSelect(G.Managed, ManagedSize, B.getInt64(-1), "flexfat.size");
     Value *Mask = B.CreateSelect(G.Managed, B.CreateNeg(ManagedSize),
@@ -567,14 +566,10 @@ void FlexFatSanitizer::materializeTemporalGeometry(IRBuilder<> &B,
     // One byte per slot, concatenating the POW2 classes below the anchor.
     // For slot shift s, prefix = 2^29 - (2^33 >> s). Combining that prefix
     // with the within-region slot index gives a single signed shift.
-    Value *Class = B.CreateSub(B.CreateLShr(G.Raw, B.getInt64(32)),
-                               B.getInt64(ManagedTableBegin));
-    Value *Shift = B.CreateSelect(G.Managed, B.CreateAdd(Class, B.getInt64(MinSizeLog)),
-                                  B.getInt64(0));
     Value *Within = B.CreateAnd(G.Raw, B.getInt64(0xffffffffULL));
     Value *Biased = B.CreateSub(Within, B.getInt64(1ULL << 33));
-    Value *Offset = B.CreateAShr(Biased, Shift);
-    // Clamp foreign shifts above to avoid poison, then select the zero
+    Value *Offset = B.CreateAShr(Biased, G.Shift);
+    // Foreign shifts are zero, which avoids poison. Select the zero
     // sentinel at the anchor. Keep the anchor outside the select so the
     // offset can feed a register-offset byte load. An integer add is folded
     // into the select by InstCombine, preventing this addressing mode when
@@ -1453,33 +1448,22 @@ bool FlexFatSanitizer::run() {
               Modified |= invalidateTemporalAttributes(*CB);
 
   // Storage layouts have distinct link ABIs from each other.
-  const auto Mode = Options.TBI;
 #ifdef FLEXFAT_CUSTOM_CONFIG
-  const char *CtorName = Mode == FlexFatTBIMode::PriorByte
-                             ? "__flexfat_tbi_ctor_prior_byte_custom_v3"
-                             : "__flexfat_tbi_ctor_last_byte_custom_v2";
-  const char *ABIName = Mode == FlexFatTBIMode::PriorByte
-                            ? "__flexfat_tbi_abi_prior_byte_custom_v3"
-                            : "__flexfat_tbi_abi_last_byte_custom_v2";
+  StringRef Layout = Options.TBI == FlexFatTBIMode::PriorByte
+                         ? "prior_byte_custom_v3"
+                         : "last_byte_custom_v2";
 #else
-  const char *CtorName = Mode == FlexFatTBIMode::PriorByte
-                             ? "__flexfat_tbi_ctor_prior_byte_pow2_v3"
-                         : Mode == FlexFatTBIMode::LastByte
-                             ? "__flexfat_tbi_ctor_last_byte_pow2_v2"
-                         : Mode == FlexFatTBIMode::PackedShadow
-                             ? "__flexfat_tbi_ctor_packed_shadow_pow2_v1"
-                             : "__flexfat_tbi_ctor_v7";
-  const char *ABIName =
-      Mode == FlexFatTBIMode::PriorByte ? "__flexfat_tbi_abi_prior_byte_pow2_v3"
-      : Mode == FlexFatTBIMode::LastByte ? "__flexfat_tbi_abi_last_byte_pow2_v2"
-      : Mode == FlexFatTBIMode::PackedShadow
-          ? "__flexfat_tbi_abi_packed_shadow_pow2_v1"
-          : "__flexfat_tbi_abi_v7";
+  StringRef Layout =
+      Options.TBI == FlexFatTBIMode::PriorByte      ? "prior_byte_pow2_v3"
+      : Options.TBI == FlexFatTBIMode::LastByte     ? "last_byte_pow2_v2"
+      : Options.TBI == FlexFatTBIMode::PackedShadow ? "packed_shadow_pow2_v1"
+                                                    : "v7";
 #endif
+  std::string CtorName = ("__flexfat_tbi_ctor_" + Layout).str();
   if (Options.hasTBI() && !M.getFunction(CtorName)) {
     auto &Ctx = M.getContext();
     auto *Ty = FunctionType::get(Type::getVoidTy(Ctx), false);
-    auto ABI = M.getOrInsertFunction(ABIName, Ty);
+    auto ABI = M.getOrInsertFunction(("__flexfat_tbi_abi_" + Layout).str(), Ty);
     auto *Ctor =
         Function::Create(Ty, GlobalValue::InternalLinkage, CtorName, &M);
     IRBuilder<> B(BasicBlock::Create(Ctx, "entry", Ctor));
