@@ -16,11 +16,9 @@
 #include "sanitizer_common/sanitizer_flag_parser.h"
 #include "sanitizer_common/sanitizer_flags.h"
 #include <pthread.h>
-#if SANITIZER_LINUX
 #include "sanitizer_common/sanitizer_libc.h"
 #include "sanitizer_common/sanitizer_posix.h"
 #include <sys/mman.h>
-#endif
 #include "sanitizer_common/sanitizer_atomic.h"
 #ifdef FLEXFAT_TEMPORAL_TBI
 #if !defined(__aarch64__) || !defined(__linux__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__ || __SIZEOF_POINTER__ != 8
@@ -250,7 +248,6 @@ static void InitializeFlags() {
   SetAllocatorMayReturnNull(common_flags()->allocator_may_return_null);
 }
 
-#if SANITIZER_LINUX
 static void NORETURN SizeTableMappingFailed(const char *operation, uptr address,
                                           uptr bytes, uptr result) {
   int error = 0;
@@ -297,7 +294,6 @@ static void InitSizeTableBacking() {
       SizeTableMappingFailed("alias mapping", address, page, alias);
   }
 }
-#endif
 
 static void InitSpatialTables() {
   // Cover all user-address indices, leaving unused ABI slots and gaps unmapped.
@@ -320,12 +316,7 @@ static void InitSpatialTables() {
   // regions overwrite those sentinels with their real class metadata. Anonymous
   // mappings already provide zero magics/masks: do not fault foreign pages just
   // to write zeros. Only pages containing managed recovery entries need backing.
-#if SANITIZER_LINUX
   InitSizeTableBacking();
-#else
-  for (uptr i = 0; i < kTableEntries; ++i)
-    sizes[i] = ~(u64)0;
-#endif
 
   for (uptr i = 0; i < kNumSizeClasses; ++i) {
     uptr table_index = kManagedTableBegin + i;
@@ -338,12 +329,10 @@ static void InitSpatialTables() {
     masks[table_index] = ~(size - 1);
 #endif
   }
-#if SANITIZER_LINUX
   const uptr bytes = RoundUpTo(kTableEntries * sizeof(u64), GetPageSizeCached());
   const uptr result = internal_mprotect(sizes, bytes, PROT_READ);
   if (result != 0)
     SizeTableMappingFailed("protection", kTablesBase, bytes, result);
-#endif
 }
 
 // Ported LowFat allocation and page-management implementation.
@@ -520,11 +509,10 @@ void __flexfat_check_temporal(uptr ptr, uptr size, int operation) {
 } // extern "C"
 
 #if SANITIZER_CAN_USE_PREINIT_ARRAY
-// ELF platforms: use .preinit_array for earliest possible initialization
+// Use .preinit_array for earliest possible initialization
 __attribute__((section(".preinit_array"), used)) static auto preinit =
     __flexfat_init;
 #else
-// macOS/other platforms: use constructor attribute
 __attribute__((constructor)) static void flexfat_constructor() {
   __flexfat_init();
 }

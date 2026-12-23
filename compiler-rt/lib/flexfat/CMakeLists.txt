@@ -60,41 +60,29 @@ if(COMPILER_RT_HAS_FLEXFAT)
     RTInterception
     RTSanitizerCommon
     RTSanitizerCommonLibc
-    RTSanitizerCommonSymbolizer)
-  if(APPLE)
-    add_weak_symbols("sanitizer_common" WEAK_SYMBOL_LINK_FLAGS)
-    add_compiler_rt_runtime(clang_rt.flexfat
-      SHARED
-      OS ${SANITIZER_COMMON_SUPPORTED_OS}
-      ARCHS ${FLEXFAT_SUPPORTED_ARCH}
-      OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
-      LINK_FLAGS ${WEAK_SYMBOL_LINK_FLAGS}
-      DEFS ${FLEXFAT_COMMON_DEFINITIONS}
-      ${FLEXFAT_RUNTIME_ARGS})
-  else()
-    list(APPEND FLEXFAT_OBJECT_LIBS RTSanitizerCommonSymbolizerInternal)
-    add_compiler_rt_runtime(clang_rt.flexfat
-      STATIC
-      ARCHS ${FLEXFAT_SUPPORTED_ARCH}
-      OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
-      DEFS ${FLEXFAT_COMMON_DEFINITIONS}
-      ${FLEXFAT_RUNTIME_ARGS})
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND "aarch64" IN_LIST FLEXFAT_SUPPORTED_ARCH)
-      # The unsuffixed TBI runtime implements direct shadow storage.
-      set(FLEXFAT_TBI_VARIANTS _last_byte _prior_byte)
-      if(NOT FLEXFAT_SIZES_CFG)
-        list(APPEND FLEXFAT_TBI_VARIANTS _shadow _packed_shadow)
-      endif()
-      foreach(variant ${FLEXFAT_TBI_VARIANTS})
-        string(TOUPPER "FLEXFAT_TBI${variant}=1" storage)
-        string(REGEX REPLACE "^_shadow$" "" suffix "${variant}")
-        add_compiler_rt_runtime(clang_rt.flexfat_tbi${suffix}
-          STATIC
-          ARCHS aarch64
-          OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
-          DEFS ${FLEXFAT_COMMON_DEFINITIONS} FLEXFAT_TEMPORAL_TBI=1 ${storage}
-          ${FLEXFAT_RUNTIME_ARGS})
-      endforeach()
+    RTSanitizerCommonSymbolizer
+    RTSanitizerCommonSymbolizerInternal)
+  add_compiler_rt_runtime(clang_rt.flexfat
+    STATIC
+    ARCHS ${FLEXFAT_SUPPORTED_ARCH}
+    OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
+    DEFS ${FLEXFAT_COMMON_DEFINITIONS}
+    ${FLEXFAT_RUNTIME_ARGS})
+  if("aarch64" IN_LIST FLEXFAT_SUPPORTED_ARCH)
+    # The unsuffixed TBI runtime implements direct shadow storage.
+    set(FLEXFAT_TBI_VARIANTS _last_byte _prior_byte)
+    if(NOT FLEXFAT_SIZES_CFG)
+      list(APPEND FLEXFAT_TBI_VARIANTS _shadow _packed_shadow)
     endif()
+    foreach(variant ${FLEXFAT_TBI_VARIANTS})
+      string(TOUPPER "FLEXFAT_TBI${variant}=1" storage)
+      string(REGEX REPLACE "^_shadow$" "" suffix "${variant}")
+      add_compiler_rt_runtime(clang_rt.flexfat_tbi${suffix}
+        STATIC
+        ARCHS aarch64
+        OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
+        DEFS ${FLEXFAT_COMMON_DEFINITIONS} FLEXFAT_TEMPORAL_TBI=1 ${storage}
+        ${FLEXFAT_RUNTIME_ARGS})
+    endforeach()
   endif()
 endif()

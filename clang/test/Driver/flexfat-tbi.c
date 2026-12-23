@@ -17,7 +17,6 @@
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=off -fsanitize-flexfat-tbi=prior-byte %s 2>&1 | FileCheck %s --check-prefix=PRIOR_BYTE
 // RUN: not %clang -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=TARGET
 // RUN: not %clang -target aarch64_be-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=TARGET
-// RUN: not %clang -target arm64-apple-darwin -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=TARGET
 // RUN: not %clang -target aarch64-linux-gnu_ilp32 -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=TARGET
 // TARGET: unsupported option '-fsanitize-flexfat-tbi=last-byte' for target
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-tbi=off -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY

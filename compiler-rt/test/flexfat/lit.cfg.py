@@ -35,9 +35,8 @@ flexfat_base = ["-fsanitize=flexfat"]
 
 config.substitutions.append(("%clangxx_flexfat ", build_invocation(flexfat_base)))
 
-if getattr(config, "target_os", "Unknown") not in ["Darwin", "Linux"]:
-    if hasattr(config, "target_os"):
-        config.unsupported = True
+if getattr(config, "target_os", "Linux") != "Linux":
+    config.unsupported = True
 
 if getattr(config, "flexfat_custom_config", False):
     config.available_features.add("flexfat-custom-config")

@@ -161,7 +161,6 @@ INTERCEPTOR(int, posix_memalign, void **memptr, uptr alignment, uptr size) {
   return REAL(posix_memalign)(memptr, alignment, size);
 }
 
-#if SANITIZER_INTERCEPT_MEMALIGN
 INTERCEPTOR(void *, memalign, uptr alignment, uptr size) {
   if (!IsValidPowerOfTwo(alignment)) {
     errno = errno_EINVAL;
@@ -169,9 +168,7 @@ INTERCEPTOR(void *, memalign, uptr alignment, uptr size) {
   }
   return ManagedOrSystemAligned(alignment, size, REAL(memalign));
 }
-#endif
 
-#if SANITIZER_INTERCEPT_ALIGNED_ALLOC
 INTERCEPTOR(void *, aligned_alloc, uptr alignment, uptr size) {
   if (!IsValidPowerOfTwo(alignment) || size % alignment != 0) {
     errno = errno_EINVAL;
@@ -179,7 +176,6 @@ INTERCEPTOR(void *, aligned_alloc, uptr alignment, uptr size) {
   }
   return ManagedOrSystemAligned(alignment, size, REAL(aligned_alloc));
 }
-#endif
 
 #if SANITIZER_INTERCEPT_PVALLOC
 INTERCEPTOR(void *, pvalloc, uptr size) {
@@ -230,11 +226,9 @@ INTERCEPTOR(char *, strdup, const char *src) {
   return DuplicateString(src, 0, false);
 }
 
-#if SANITIZER_INTERCEPT_STRNDUP
 INTERCEPTOR(char *, strndup, const char *src, uptr size) {
   return DuplicateString(src, size, true);
 }
-#endif
 
 static inline void check_bounds(const void *ptr, uptr access_size,
                                 int is_write) {
@@ -281,7 +275,6 @@ INTERCEPTOR(void *, memmove, void *dst, const void *src, uptr size) {
   return REAL(memmove)(dst, src, size);
 }
 
-#if SANITIZER_INTERCEPT_MALLOC_USABLE_SIZE
 INTERCEPTOR(uptr, malloc_usable_size, void *ptr) {
   if (!ptr)
     return 0;
@@ -291,17 +284,6 @@ INTERCEPTOR(uptr, malloc_usable_size, void *ptr) {
     return __flexfat_get_usable_size((uptr)ptr);
   return REAL(malloc_usable_size)(ptr);
 }
-#endif
-
-#if SANITIZER_APPLE
-INTERCEPTOR(uptr, malloc_size, void *ptr) {
-  if (DlsymAlloc::PointerIsMine(ptr))
-    return DlsymAlloc::GetSize(ptr);
-  if (__flexfat::IsFlexFatPointer((uptr)ptr))
-    return __flexfat::GetSize((uptr)ptr);
-  return REAL(malloc_size)(ptr);
-}
-#endif
 
 namespace __flexfat {
 void InitializeInterceptors() {
@@ -314,28 +296,17 @@ void InitializeInterceptors() {
   INTERCEPT_FUNCTION(realloc);
   INTERCEPT_FUNCTION(valloc);
   INTERCEPT_FUNCTION(posix_memalign);
-#if SANITIZER_INTERCEPT_MEMALIGN
   INTERCEPT_FUNCTION(memalign);
-#endif
-#if SANITIZER_INTERCEPT_ALIGNED_ALLOC
   INTERCEPT_FUNCTION(aligned_alloc);
-#endif
 #if SANITIZER_INTERCEPT_PVALLOC
   INTERCEPT_FUNCTION(pvalloc);
 #endif
   INTERCEPT_FUNCTION(strdup);
-#if SANITIZER_INTERCEPT_STRNDUP
   INTERCEPT_FUNCTION(strndup);
-#endif
   INTERCEPT_FUNCTION(memset);
   INTERCEPT_FUNCTION(memcpy);
   INTERCEPT_FUNCTION(memmove);
-#if SANITIZER_INTERCEPT_MALLOC_USABLE_SIZE
   INTERCEPT_FUNCTION(malloc_usable_size);
-#endif
-#if SANITIZER_APPLE
-  INTERCEPT_FUNCTION(malloc_size);
-#endif
   inited = 1;
 }
 } // namespace __flexfat
