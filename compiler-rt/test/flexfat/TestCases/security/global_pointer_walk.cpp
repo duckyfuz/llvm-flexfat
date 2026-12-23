@@ -1,18 +1,15 @@
-// RUN: %clangxx_flexfat -O0 %s -o %t
-// RUN: not %run %t read 2>&1 | FileCheck %s
-// RUN: not %run %t write 2>&1 | FileCheck %s
-// RUN: not %run %t copy 2>&1 | FileCheck %s
-// RUN: not %run %t set 2>&1 | FileCheck %s
-// RUN: %clangxx_flexfat -O2 %s -o %t
-// RUN: not %run %t read 2>&1 | FileCheck %s
-// RUN: not %run %t write 2>&1 | FileCheck %s
-// RUN: not %run %t copy 2>&1 | FileCheck %s
-// RUN: not %run %t set 2>&1 | FileCheck %s
-// RUN: %clangxx_flexfat -O3 %s -o %t
-// RUN: not %run %t read 2>&1 | FileCheck %s
-// RUN: not %run %t write 2>&1 | FileCheck %s
-// RUN: not %run %t copy 2>&1 | FileCheck %s
-// RUN: not %run %t set 2>&1 | FileCheck %s
+// DEFINE: %{flags} =
+// DEFINE: %{check} = %clangxx_flexfat %{flags} %s -o %t && \
+// DEFINE:   not %run %t read 2>&1 | FileCheck %s && \
+// DEFINE:   not %run %t write 2>&1 | FileCheck %s && \
+// DEFINE:   not %run %t copy 2>&1 | FileCheck %s && \
+// DEFINE:   not %run %t set 2>&1 | FileCheck %s
+// REDEFINE: %{flags} = -O0
+// RUN: %{check}
+// REDEFINE: %{flags} = -O2
+// RUN: %{check}
+// REDEFINE: %{flags} = -O3
+// RUN: %{check}
 
 #include <cassert>
 #include <cstdint>

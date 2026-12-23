@@ -1,11 +1,18 @@
 // REQUIRES: flexfat-tbi
-// RUN: %clangxx_flexfat_tbi -fsanitize-flexfat-tbi=last-byte %flexfat_config_flags -fno-builtin %s -o %t
-// RUN: %run %t
-// RUN: %run %t onepast
-// RUN: %run %t maps
-// RUN: %run %t wide
-// RUN: not %run %t byte 2>&1 | FileCheck %s
-// RUN: not %run %t memset 2>&1 | FileCheck %s
+// DEFINE: %{flags} =
+// DEFINE: %{check} = %clangxx_flexfat_tbi -fsanitize-flexfat-tbi=last-byte \
+// DEFINE:   %flexfat_config_flags -fno-builtin %{flags} %s -o %t && \
+// DEFINE:   %run %t && \
+// DEFINE:   %run %t onepast && \
+// DEFINE:   %run %t maps && \
+// DEFINE:   %run %t wide && \
+// DEFINE:   not %run %t byte 2>&1 | FileCheck %s && \
+// DEFINE:   not %run %t memset 2>&1 | FileCheck %s && \
+// DEFINE:   not %run %t adjacent-tag 2>&1 | FileCheck %s
+// REDEFINE: %{flags} = -O0
+// RUN: %{check}
+// REDEFINE: %{flags} = -O2
+// RUN: %{check}
 // CHECK: out-of-bounds
 #include <assert.h>
 #include <stdint.h>

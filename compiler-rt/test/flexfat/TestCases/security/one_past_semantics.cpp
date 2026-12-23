@@ -1,58 +1,26 @@
-// RUN: %clangxx_flexfat -O0 %s -o %t
-// RUN: %run %t legal 2>&1 | FileCheck %s --check-prefix=LEGAL
-// RUN: %run %t escape 2>&1 | FileCheck %s --check-prefix=ESCAPE
-// RUN: not %run %t boundary 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t beyond 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t deref 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: not %run %t write 2>&1 | FileCheck %s --check-prefix=WRITE
-// RUN: not %run %t range 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t underflow 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: not %run %t underflow-read 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: %clangxx_flexfat -O2 %s -o %t
-// RUN: %run %t legal 2>&1 | FileCheck %s --check-prefix=LEGAL
-// RUN: %run %t escape 2>&1 | FileCheck %s --check-prefix=ESCAPE
-// RUN: not %run %t boundary 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t beyond 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t deref 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: not %run %t write 2>&1 | FileCheck %s --check-prefix=WRITE
-// RUN: not %run %t range 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t underflow 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: %clangxx_flexfat -O3 %s -o %t
-// RUN: %run %t legal 2>&1 | FileCheck %s --check-prefix=LEGAL
-// RUN: %run %t escape 2>&1 | FileCheck %s --check-prefix=ESCAPE
-// RUN: not %run %t boundary 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t beyond 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t deref 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: not %run %t write 2>&1 | FileCheck %s --check-prefix=WRITE
-// RUN: not %run %t range 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t underflow 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: %clangxx_flexfat -DREQUEST_SIZE=175 -O0 %s -o %t
-// RUN: %run %t legal 2>&1 | FileCheck %s --check-prefix=LEGAL
-// RUN: %run %t escape 2>&1 | FileCheck %s --check-prefix=ESCAPE
-// RUN: not %run %t boundary 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t beyond 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t deref 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: not %run %t write 2>&1 | FileCheck %s --check-prefix=WRITE
-// RUN: not %run %t range 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t underflow 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: %clangxx_flexfat -DREQUEST_SIZE=175 -O2 %s -o %t
-// RUN: %run %t legal 2>&1 | FileCheck %s --check-prefix=LEGAL
-// RUN: %run %t escape 2>&1 | FileCheck %s --check-prefix=ESCAPE
-// RUN: not %run %t boundary 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t beyond 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t deref 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: not %run %t write 2>&1 | FileCheck %s --check-prefix=WRITE
-// RUN: not %run %t range 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t underflow 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: %clangxx_flexfat -DREQUEST_SIZE=175 -O3 %s -o %t
-// RUN: %run %t legal 2>&1 | FileCheck %s --check-prefix=LEGAL
-// RUN: %run %t escape 2>&1 | FileCheck %s --check-prefix=ESCAPE
-// RUN: not %run %t boundary 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t beyond 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t deref 2>&1 | FileCheck %s --check-prefix=READ
-// RUN: not %run %t write 2>&1 | FileCheck %s --check-prefix=WRITE
-// RUN: not %run %t range 2>&1 | FileCheck %s --check-prefix=OOB
-// RUN: not %run %t underflow 2>&1 | FileCheck %s --check-prefix=READ
+// DEFINE: %{flags} =
+// DEFINE: %{check} = %clangxx_flexfat %{flags} %s -o %t && \
+// DEFINE:   %run %t legal 2>&1 | FileCheck %s --check-prefix=LEGAL && \
+// DEFINE:   %run %t escape 2>&1 | FileCheck %s --check-prefix=ESCAPE && \
+// DEFINE:   not %run %t boundary 2>&1 | FileCheck %s --check-prefix=OOB && \
+// DEFINE:   not %run %t beyond 2>&1 | FileCheck %s --check-prefix=OOB && \
+// DEFINE:   not %run %t deref 2>&1 | FileCheck %s --check-prefix=READ && \
+// DEFINE:   not %run %t write 2>&1 | FileCheck %s --check-prefix=WRITE && \
+// DEFINE:   not %run %t range 2>&1 | FileCheck %s --check-prefix=OOB && \
+// DEFINE:   not %run %t underflow 2>&1 | FileCheck %s --check-prefix=READ && \
+// DEFINE:   not %run %t underflow-read 2>&1 | FileCheck %s --check-prefix=READ
+// REDEFINE: %{flags} = -O0
+// RUN: %{check}
+// REDEFINE: %{flags} = -O2
+// RUN: %{check}
+// REDEFINE: %{flags} = -O3
+// RUN: %{check}
+// REDEFINE: %{flags} = -DREQUEST_SIZE=175 -O0
+// RUN: %{check}
+// REDEFINE: %{flags} = -DREQUEST_SIZE=175 -O2
+// RUN: %{check}
+// REDEFINE: %{flags} = -DREQUEST_SIZE=175 -O3
+// RUN: %{check}
 
 #include <cstdint>
 #include <cstdio>

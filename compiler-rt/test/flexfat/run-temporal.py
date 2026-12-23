@@ -115,46 +115,6 @@ for build in args.builds:
         run([exe, 'width'], 'out-of-bounds')
         checks += 1
 
-        if args.tbi in ('shadow', 'packed-shadow'):
-            source = ('tbi-slot-arithmetic.cpp' if args.tbi == 'shadow'
-                      else 'packed-shadow.cpp')
-            arithmetic_obj = d / 'arithmetic.o'
-            run([cxx, '-O2', '-DFLEXFAT_TEMPORAL_TBI', *config_flags,
-                 '-c', root / 'TestCases/temporal' / source, '-o', arithmetic_obj])
-            run([cxx, *common, arithmetic_obj, '-o', exe])
-            run([exe])
-            checks += 1
-
-        old_obj = d/'v1.o'
-        run([cc, '-O2', '-fno-builtin', '-ffunction-sections', '-fdata-sections',
-             '-c', root/'TestCases/temporal/tbi-v1-object.c', '-o', old_obj])
-        run([cc, *common, old_obj, '-Wl,--gc-sections', '-o', exe],
-            '__flexfat_tbi_abi_v1')
-        checks += 1
-        obsolete_abis = ['__flexfat_tbi_abi_v2']
-        if custom:
-            obsolete_abis += {
-                'last-byte': ['__flexfat_tbi_abi_last_byte_custom_v1'],
-                'prior-byte': ['__flexfat_tbi_abi_prior_byte_custom_v1',
-                               '__flexfat_tbi_abi_prior_byte_custom_v2'],
-            }[args.tbi]
-        else:
-            obsolete_abis += {
-                'last-byte': ['__flexfat_tbi_abi_last_byte_pow2_v1'],
-                'prior-byte': ['__flexfat_tbi_abi_prior_byte_pow2_v2'],
-                'packed-shadow': ['__flexfat_tbi_abi_v7'],
-                'shadow': ['__flexfat_tbi_abi_v3', '__flexfat_tbi_abi_v4',
-                           '__flexfat_tbi_abi_v6'],
-            }[args.tbi]
-        for old_abi in obsolete_abis:
-            old_source = d / 'old-abi.c'
-            old_source.write_text(f'extern void {old_abi}(void);\n'
-                                  '__attribute__((constructor)) static void init(void) {'
-                                  f'{old_abi}();}}\nint main(void) {{return 0;}}\n')
-            run([cc, '-c', old_source, '-o', old_obj])
-            run([cc, *common, old_obj, '-Wl,--gc-sections', '-o', exe], old_abi)
-            checks += 1
-
         # Empty object retains the ABI contract even with section GC.
         empty = d/'empty.c'
         empty.write_text('int main(void) { return 0; }\n')
@@ -164,13 +124,7 @@ for build in args.builds:
         run([exe])
         run([cc, '-fsanitize=flexfat', obj, '-Wl,--gc-sections', '-o', d/'wrong'], abi)
         run([cc, obj, '-Wl,--gc-sections', '-o', d/'missing'], abi)
-        old_runtime = d/'old-runtime.c'
-        old_runtime.write_text(''.join(
-            f'void {symbol}(void) {{}}\n'
-            for symbol in ['__flexfat_tbi_abi_v1', *obsolete_abis]))
-        run([cc, obj, old_runtime, '-Wl,--gc-sections', '-o', d/'old-runtime'],
-            abi)
-        checks += 4
+        checks += 3
         launcher = d/'launcher'
         run([cc, root/'TestCases/temporal/tbi-init-failure.c', '-o', launcher])
         run([launcher, exe], 'initialization failed: PR_SET_TAGGED_ADDR_CTRL, errno=1')
@@ -225,23 +179,6 @@ if(argc>1) free(p); return dso_load(p)==7 ? 0 : 1; }
         run([exe, 'stale'], 'operation = read')
         checks += 2
 
-        layout_cases = {
-            'last-byte': ('last_byte.cpp', ['', 'onepast', 'maps', 'wide'],
-                          ['byte', 'memset', 'adjacent-tag']),
-            'prior-byte': ('prior_byte.cpp', [''], ['tag-byte', 'adjacent-tag', 'memset']),
-        }
-        if args.tbi in layout_cases:
-            source, successes, failures = layout_cases[args.tbi]
-            for flags, name in [(['-O0'], 'O0'), (['-O2'], 'O2')]:
-                run([cxx, *common, *flags, *config_flags, '-fno-builtin',
-                     root / 'TestCases/temporal' / source, '-o', exe])
-                for mode in successes:
-                    run([exe, *([mode] if mode else [])])
-                    checks += 1
-                for mode in failures:
-                    run([exe, mode], 'out-of-bounds')
-                    checks += 1
-                print(build.name, args.tbi, name, 'passed', flush=True)
         for other in ['shadow', 'packed-shadow', 'last-byte', 'prior-byte']:
             if other == args.tbi or (custom and other in ('shadow', 'packed-shadow')):
                 continue

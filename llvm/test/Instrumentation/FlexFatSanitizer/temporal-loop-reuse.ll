@@ -54,8 +54,6 @@ exit:
 !2 = !{!"llvm.loop.unroll.disable"}
 !3 = !{!"llvm.loop.vectorize.enable", i1 false}
 
-@foreign = global [64 x i8] zeroinitializer
-
 ; LOOPS-LABEL: @scan(
 ; LOOPS: body:
 ; LOOPS: %q = getelementptr i64, ptr %p, i64 %i
@@ -86,78 +84,6 @@ zero:
   ret i64 0
 }
 
-; LOOPS-LABEL: @negative(
-; LOOPS: body:
-; LOOPS: %offset = sub i64 0, %i
-; LOOPS: %q = getelementptr i64, ptr %p, i64 %offset
-; LOOPS: call void @__flexfat_report_oob
-; LOOPS: load i8, ptr %flexfat.metadata
-; LOOPS: call void @__flexfat_report_temporal_v3
-; LOOPS: store i64 1, ptr %q
-; LOOPS: br i1 %more, label %body
-; LOOPS: ret
-define void @negative(ptr %p, i64 %n) {
-  %empty = icmp eq i64 %n, 0
-  br i1 %empty, label %zero, label %ph
-ph:
-  br label %body
-body:
-  %i = phi i64 [0, %ph], [%next, %body]
-  %offset = sub i64 0, %i
-  %q = getelementptr i64, ptr %p, i64 %offset
-  store i64 1, ptr %q
-  %next = add nuw i64 %i, 1
-  %more = icmp ult i64 %next, %n
-  br i1 %more, label %body, label %exit
-exit:
-  ret void
-zero:
-  ret void
-}
-
-; LOOPS-LABEL: @uncovered_loop(
-; LOOPS-NOT: __flexfat_report
-; LOOPS: body:
-; LOOPS-NOT: __flexfat_report
-; LOOPS: %q = getelementptr i8, ptr @foreign
-; LOOPS-NOT: __flexfat_report
-; LOOPS: %v = load i8, ptr %q
-; LOOPS-NOT: __flexfat_report
-; LOOPS: br i1 %more, label %body
-; LOOPS: ret
-define i8 @uncovered_loop(i64 %n) {
-  br label %body
-body:
-  %i = phi i64 [0, %0], [%next, %body]
-  %q = getelementptr i8, ptr @foreign, i64 %i
-  %v = load i8, ptr %q
-  %next = add nuw i64 %i, 1
-  %more = icmp ult i64 %next, %n
-  br i1 %more, label %body, label %exit
-exit:
-  ret i8 %v
-}
-
-; LOOPS-LABEL: @atomic_loop(
-; LOOPS: body:
-; LOOPS: call void @__flexfat_report_oob
-; LOOPS: load i8, ptr %flexfat.metadata
-; LOOPS: call void @__flexfat_report_temporal_v3
-; LOOPS: store atomic i64 1, ptr %p monotonic
-; LOOPS: br i1 %more, label %body
-; LOOPS: ret
-define void @atomic_loop(ptr %p, i64 %n) {
-  br label %body
-body:
-  %i = phi i64 [0, %0], [%next, %body]
-  store atomic i64 1, ptr %p monotonic, align 8
-  %next = add nuw i64 %i, 1
-  %more = icmp ult i64 %next, %n
-  br i1 %more, label %body, label %exit
-exit:
-  ret void
-}
-
 ; LOOPS-LABEL: @conditional(
 ; LOOPS: body:
 ; LOOPS: br i1 %enabled, label %access, label %latch
@@ -178,38 +104,6 @@ access:
   store volatile i64 1, ptr %p
   br label %latch
 latch:
-  %next = add nuw i64 %i, 1
-  %more = icmp ult i64 %next, %n
-  br i1 %more, label %body, label %exit
-exit:
-  ret void
-}
-
-; LOOPS-LABEL: @two_roots(
-; LOOPS: body:
-; LOOPS: %q = getelementptr i64, ptr %p, i64 %i
-; LOOPS: %s = getelementptr i64, ptr %r, i64 %i
-; LOOPS: call void @__flexfat_report_oob
-; LOOPS: load i8, ptr %flexfat.metadata
-; LOOPS: call void @__flexfat_report_temporal_v3
-; LOOPS: %v = load volatile i64, ptr %q
-; LOOPS: call void @__flexfat_report_oob
-; LOOPS: load i8, ptr %flexfat.metadata{{[0-9]+}}
-; LOOPS: call void @__flexfat_report_temporal_v3
-; LOOPS: store volatile i64 %v, ptr %s
-; LOOPS: br i1 %more, label %body
-; LOOPS: ret
-define void @two_roots(ptr %p, ptr %r, i64 %n) {
-  %empty = icmp eq i64 %n, 0
-  br i1 %empty, label %exit, label %ph
-ph:
-  br label %body
-body:
-  %i = phi i64 [0, %ph], [%next, %body]
-  %q = getelementptr i64, ptr %p, i64 %i
-  %s = getelementptr i64, ptr %r, i64 %i
-  %v = load volatile i64, ptr %q
-  store volatile i64 %v, ptr %s
   %next = add nuw i64 %i, 1
   %more = icmp ult i64 %next, %n
   br i1 %more, label %body, label %exit

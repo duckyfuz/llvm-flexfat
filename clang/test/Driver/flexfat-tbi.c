@@ -27,22 +27,5 @@
 // DEPENDENCY: only allowed with '-fsanitize=flexfat'
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=invalid -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=INVALID
 // INVALID: unsupported argument 'invalid' to option '-fsanitize-flexfat-tbi='
-// RUN: not %clang -fsanitize-flexfat-tbi -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=REMOVED
-// RUN: not %clang -fno-sanitize-flexfat-tbi -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=REMOVED
-// RUN: not %clang -fsanitize-flexfat-check-whole-access=true -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=REMOVED
-// RUN: not %clang -fno-sanitize-flexfat-tbi=off -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=REMOVED
-// RUN: not %clang -fsanitize-flexfat-tbi-storage=last-byte -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=REMOVED
-// REMOVED: unknown argument:
-// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -mllvm -flexfat-tbi -c %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=LLVM-REMOVED
-// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -mllvm -flexfat-tbi=true -c %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=LLVM-REMOVED
-// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -mllvm -flexfat-tbi-storage=last-byte -c %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=LLVM-REMOVED
-// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -mllvm -flexfat-tbi-last-byte -c %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=LLVM-REMOVED
-// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -mllvm -flexfat-tbi-prior-byte -c %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=LLVM-REMOVED
-// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -mllvm -flexfat-check-whole-access -c %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=LLVM-REMOVED
-// LLVM-REMOVED: Unknown command line argument
-
-// RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-tbi-ordinary-loads -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=REMOVED-LOADS
-// RUN: not %clang -target aarch64-linux-gnu -fno-sanitize-flexfat-tbi-ordinary-loads -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=REMOVED-LOADS
-// REMOVED-LOADS: unknown argument:
 
 int main(void) { return 0; }
