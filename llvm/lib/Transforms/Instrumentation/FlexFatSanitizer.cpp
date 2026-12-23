@@ -15,7 +15,6 @@
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/VectorUtils.h"
 #include "llvm/IR/DataLayout.h"
-#include "llvm/IR/Dominators.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
@@ -158,11 +157,7 @@ private:
   DenseMap<Value *, GeometryRecord> Geometries;
   DenseMap<Value *, Value *> BaseSizes;
   DenseMap<Instruction *, Value *> AccessLengths;
-  DenseMap<std::pair<Instruction *, Value *>, GeometryRecord> AccessGeometry;
   DenseMap<std::pair<Instruction *, Value *>, GeometryRecord> SpatialGeometry;
-  void prepareContainedGeometry(ArrayRef<AccessRecord> Accesses,
-                                DominatorTree &DT);
-  Value *getContainedAllocationRoot(const AccessRecord &Access);
   GeometryRecord &getGeometry(IRBuilder<> &B, Value *Ptr);
   GeometryRecord emitGeometry(IRBuilder<> &B, Value *Ptr, bool Temporal = true);
   void materializeTemporalGeometry(IRBuilder<> &B, GeometryRecord &G);
@@ -1477,16 +1472,13 @@ bool FlexFatSanitizer::instrumentTemporal(const AccessRecord &Access) {
     B.SetInsertPoint(CheckBefore);
   }
   auto Existing = Geometries.find(Access.Pointer);
-  auto Shared = AccessGeometry.find({I, Access.Pointer});
   auto Spatial = SpatialGeometry.find({I, Access.Pointer});
-  GeometryRecord G = Shared != AccessGeometry.end()     ? Shared->second
-                     : Spatial != SpatialGeometry.end() ? Spatial->second
+  GeometryRecord G = Spatial != SpatialGeometry.end() ? Spatial->second
                      : Existing != Geometries.end()
                          ? Existing->second
                          : emitGeometry(B, Access.Pointer, true);
   // A proven same-slot root shares geometry, never the actual pointer tag.
-  if (Shared != AccessGeometry.end() ||
-      Spatial != SpatialGeometry.end()) {
+  if (Spatial != SpatialGeometry.end()) {
     auto *Tagged = dyn_cast<PtrToIntInst>(G.Tagged);
     if (!Tagged || Tagged->getPointerOperand() != Access.Pointer)
       G.Tagged = B.CreatePtrToInt(Access.Pointer, IntptrTy);
@@ -1562,45 +1554,6 @@ void FlexFatSanitizer::discoverAccesses(
     Add(S->getDest(), S->getLength(), true);
 }
 
-// A constant-offset access within the requested allocation remains in the
-// root's slot. Share immutable metadata geometry, but continue to observe the
-// generation at every access and use the actual pointer's tag for comparison.
-Value *FlexFatSanitizer::getContainedAllocationRoot(
-    const AccessRecord &Access) {
-  Value *Root = Access.Pointer;
-  APInt Offset(DL.getIndexTypeSizeInBits(Root->getType()), 0);
-  Root = Root->stripAndAccumulateConstantOffsets(DL, Offset, true);
-  if (!isAllocationResult(Root) || Offset.isNegative() ||
-      Offset.getActiveBits() > 64)
-    return nullptr;
-  auto Bound = getAllocationUpperBound(Root);
-  auto *Length = dyn_cast<ConstantInt>(Access.Length);
-  if (!Bound || !Length || Length->getValue().getActiveBits() > 64 ||
-      Offset.getZExtValue() > *Bound ||
-      Length->getZExtValue() > *Bound - Offset.getZExtValue())
-    return nullptr;
-  return Root;
-}
-
-void FlexFatSanitizer::prepareContainedGeometry(
-    ArrayRef<AccessRecord> Accesses, DominatorTree &DT) {
-  if (!Options.ShareContainedGeometry)
-    return;
-  for (const AccessRecord &Access : Accesses) {
-    if (AccessGeometry.count({Access.Inst, Access.Pointer}))
-      continue;
-    Value *Root = getContainedAllocationRoot(Access);
-    // Materializing geometry after an invoke can split its normal edge and
-    // invalidate the dominator tree used for the remaining accesses.
-    if (!Root || Root == Access.Pointer || isa<InvokeInst>(Root))
-      continue;
-    if (auto *Def = dyn_cast<Instruction>(Root);
-        Def && !DT.dominates(Def, Access.Inst))
-      continue;
-    AccessGeometry[{Access.Inst, Access.Pointer}] = getTemporalGeometry(Root);
-  }
-}
-
 bool FlexFatSanitizer::instrumentFunction(Function &F) {
   if (!shouldInstrumentFunction(F))
     return false;
@@ -1615,11 +1568,9 @@ bool FlexFatSanitizer::instrumentFunction(Function &F) {
   Geometries.clear();
   BaseSizes.clear();
   AccessLengths.clear();
-  AccessGeometry.clear();
   SpatialGeometry.clear();
   BoundsIRGeneration = 0;
   bool Modified = false;
-  DominatorTree DT(F);
   SmallVector<Instruction *, 16> ToInstrument;
 
   for (auto &BB : F) {
@@ -1652,14 +1603,8 @@ bool FlexFatSanitizer::instrumentFunction(Function &F) {
     if (!I->hasMetadata(LLVMContext::MD_nosanitize))
       prepareBounds(I);
 
-  // Invoke provenance can split normal edges. Refresh dominance before
-  // sharing geometry for accesses proven within the same allocation.
-  DT.recalculate(F);
-  if (!Options.InternalSkipOptimizations_)
-    prepareContainedGeometry(TemporalAccesses, DT);
   for (const AccessRecord &A : TemporalAccesses)
-    if (!AccessGeometry.count({A.Inst, A.Pointer}) &&
-        !shouldSkipInstruction(A.Inst)) {
+    if (!shouldSkipInstruction(A.Inst)) {
       BoundsRecord B = getBounds(A.Pointer);
       if (B.Kind != BaseKind::NonFlexFat) {
         Value *Root = RecoveredBaseOrigins.lookup(B.CompanionBase);
@@ -1669,11 +1614,10 @@ bool FlexFatSanitizer::instrumentFunction(Function &F) {
               getTemporalGeometry(GeometryRoot);
       }
     }
-  // Without a retained spatial check or an independent same-slot proof,
-  // derive temporal metadata from the actual access pointer.
+  // Without a retained spatial check, derive temporal metadata from the actual
+  // access pointer.
   for (const AccessRecord &A : TemporalAccesses)
-    if (!AccessGeometry.count({A.Inst, A.Pointer}) &&
-        !SpatialGeometry.count({A.Inst, A.Pointer}) &&
+    if (!SpatialGeometry.count({A.Inst, A.Pointer}) &&
         (isa<Instruction>(A.Pointer) || isa<Argument>(A.Pointer)))
       (void)getTemporalGeometry(A.Pointer);
   for (Instruction *I : ToInstrument) {

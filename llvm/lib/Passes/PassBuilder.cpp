@@ -984,7 +984,6 @@ Expected<FlexFatSanitizerOptions> parseFlexFatPassOptions(StringRef Params) {
   FlexFatSanitizerOptions Result;
   if (Params.empty())
     return Result;
-  bool HasTemporalOptions = false;
   for (StringRef Param : llvm::split(Params, ';')) {
     StringRef Value = Param;
     if (Value.consume_front("tbi=")) {
@@ -999,23 +998,11 @@ Expected<FlexFatSanitizerOptions> parseFlexFatPassOptions(StringRef Params) {
     } else if (Param == "no-whole-access") {
       Result.CheckWholeAccess = false;
       continue;
-    } else if (Param == "share-contained-geometry") {
-      HasTemporalOptions = true;
-      Result.ShareContainedGeometry = true;
-      continue;
-    } else if (Param == "no-share-contained-geometry") {
-      HasTemporalOptions = true;
-      Result.ShareContainedGeometry = false;
-      continue;
     }
     return make_error<StringError>(
         formatv("invalid FlexFatSanitizer pass parameter '{}'", Param).str(),
         inconvertibleErrorCode());
   }
-  if (HasTemporalOptions && !Result.hasTBI())
-    return make_error<StringError>(
-        "FlexFat temporal options require active TBI",
-        inconvertibleErrorCode());
   return Result;
 }
 

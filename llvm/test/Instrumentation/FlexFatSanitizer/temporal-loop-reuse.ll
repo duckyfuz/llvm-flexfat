@@ -6,7 +6,6 @@
 target triple = "aarch64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 declare void @may_free(ptr)
-declare ptr @malloc(i64)
 
 define i8 @invariant(ptr %p, i1 %again) {
 ; CHECK-LABEL: @invariant(
@@ -31,31 +30,6 @@ exit:
   ret i8 %b
 }
 
-define i8 @contained(i1 %again) {
-; CHECK-LABEL: @contained(
-; CHECK: %p = call ptr @malloc
-; CHECK: %flexfat.metadata = inttoptr
-; CHECK: br label %body
-; CHECK: body:
-; CHECK: %q = getelementptr i8, ptr %p, i64 3
-; CHECK-NOT: load i64
-; CHECK: load i8, ptr %flexfat.metadata
-; CHECK: %a = load volatile i8, ptr %q
-; CHECK: %r = getelementptr i8, ptr %p, i64 7
-; CHECK-NOT: load i64
-; CHECK: load i8, ptr %flexfat.metadata
-; CHECK: %b = load volatile i8, ptr %r
-  %p = call ptr @malloc(i64 16)
-  br label %body
-body:
-  %q = getelementptr i8, ptr %p, i64 3
-  %a = load volatile i8, ptr %q, !flexfat.instrumented !0
-  %r = getelementptr i8, ptr %p, i64 7
-  %b = load volatile i8, ptr %r, !flexfat.instrumented !0
-  br i1 %again, label %body, label %exit
-exit:
-  ret i8 %b
-}
 !0 = !{}
 
 define void @loop(ptr %p, i64 %n) {

@@ -2546,11 +2546,6 @@ defm sanitize_flexfat_check_whole_access : BoolOption<"f", "sanitize-flexfat-che
   PosFlag<SetTrue, [], [ClangOption, CC1Option], "Enable">,
   NegFlag<SetFalse, [], [ClangOption, CC1Option], "Disable">,
   BothFlags<[], [ClangOption], " FlexFat whole-access spatial checking">>, Group<f_clang_Group>;
-defm sanitize_flexfat_share_contained_geometry : BoolOption<"f", "sanitize-flexfat-share-contained-geometry",
-  CodeGenOpts<"SanitizeFlexFatShareContainedGeometry">, DefaultTrue,
-  PosFlag<SetTrue, [], [ClangOption, CC1Option], "Enable">,
-  NegFlag<SetFalse, [], [ClangOption, CC1Option], "Disable">,
-  BothFlags<[], [ClangOption], " FlexFat contained-allocation geometry sharing">>, Group<f_clang_Group>;
 defm sanitize_memory_use_after_dtor : BoolOption<"f", "sanitize-memory-use-after-dtor",
   CodeGenOpts<"SanitizeMemoryUseAfterDtor">, DefaultFalse,
   PosFlag<SetTrue, [], [ClangOption, CC1Option], "Enable">,

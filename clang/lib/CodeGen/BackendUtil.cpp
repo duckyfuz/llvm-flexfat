@@ -791,8 +791,6 @@ static void addSanitizers(const Triple &TargetTriple,
     FlexFatSanitizerOptions FlexFatOpts;
     FlexFatOpts.TBI = CodeGenOpts.getSanitizeFlexFatTBI();
     FlexFatOpts.CheckWholeAccess = CodeGenOpts.SanitizeFlexFatCheckWholeAccess;
-    FlexFatOpts.ShareContainedGeometry =
-        CodeGenOpts.SanitizeFlexFatShareContainedGeometry;
 
     FlexFatSanitizerOptions SetupOpts = FlexFatOpts;
     SetupOpts.InternalModuleSetupOnly_ = true;
@@ -807,9 +805,7 @@ static void addSanitizers(const Triple &TargetTriple,
     PB.registerOptimizerLastEPCallback(
         [FlexFatOpts, FlexFatOptimizationPB](ModulePassManager &MPM,
                                             OptimizationLevel Level,
-                                            ThinOrFullLTOPhase Phase) mutable {
-          FlexFatOpts.InternalSkipOptimizations_ =
-              Level == OptimizationLevel::O0;
+                                            ThinOrFullLTOPhase Phase) {
           MPM.addPass(FlexFatSanitizerPass(FlexFatOpts));
           if (Level != OptimizationLevel::O0)
             MPM.addPass(FlexFatOptimizationPB->buildPerModuleDefaultPipeline(

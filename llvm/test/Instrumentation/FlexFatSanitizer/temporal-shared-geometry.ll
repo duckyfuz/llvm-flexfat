@@ -1,5 +1,3 @@
-; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefix=CONTAINED
-; RUN: opt -passes='flexfat<tbi=last-byte;no-share-contained-geometry>,verify' -S %s | FileCheck %s --check-prefix=SEPARATE
 ; RUN: opt -passes='flexfat<tbi=last-byte;whole-access>,verify' -S %s | FileCheck %s
 ; RUN: %if flexfat-custom-config %{ opt -passes='flexfat<tbi=last-byte;whole-access>,verify' -S %s | FileCheck %s --check-prefix=CUSTOM %}
 ; RUN: opt -mtriple=x86_64-linux-gnu -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --check-prefix=SPATIAL
@@ -105,37 +103,3 @@ define i8 @constant_address() {
 }
 
 !0 = !{}
-
-; Premarked accesses lack a local spatial proof, exposing the contained-sharing option.
-declare ptr @malloc(i64)
-
-; CONTAINED-LABEL: @contained_marked(
-; CONTAINED: %p = call ptr @malloc(i64 64)
-; CONTAINED: [[META:%flexfat.metadata[0-9]*]] = inttoptr
-; CONTAINED: %q = getelementptr i32, ptr %p, i64 1
-; CONTAINED: load i8, ptr [[META]],
-; CONTAINED: %a = load volatile i32, ptr %q
-; CONTAINED: %r = getelementptr i32, ptr %p, i64 2
-; CONTAINED-NOT: = inttoptr
-; CONTAINED: load i8, ptr [[META]],
-; CONTAINED: %b = load volatile i32, ptr %r
-; CONTAINED: ret i32
-; SEPARATE-LABEL: @contained_marked(
-; SEPARATE: %q = getelementptr i32, ptr %p, i64 1
-; SEPARATE: [[FIRST:%flexfat.metadata[0-9]*]] = inttoptr
-; SEPARATE: load i8, ptr [[FIRST]],
-; SEPARATE: %a = load volatile i32, ptr %q
-; SEPARATE: %r = getelementptr i32, ptr %p, i64 2
-; SEPARATE: [[SECOND:%flexfat.metadata[0-9]+]] = inttoptr
-; SEPARATE: load i8, ptr [[SECOND]],
-; SEPARATE: %b = load volatile i32, ptr %r
-; SEPARATE: ret i32
-define i32 @contained_marked() {
-  %p = call ptr @malloc(i64 64)
-  %q = getelementptr i32, ptr %p, i64 1
-  %a = load volatile i32, ptr %q, !flexfat.instrumented !0
-  %r = getelementptr i32, ptr %p, i64 2
-  %b = load volatile i32, ptr %r, !flexfat.instrumented !0
-  %sum = add i32 %a, %b
-  ret i32 %sum
-}
