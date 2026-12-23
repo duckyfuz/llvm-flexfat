@@ -153,7 +153,6 @@ private:
   DenseMap<Value *, BoundsRecord> Bounds;
   DenseMap<Value *, Value *> RecoveredBases;
   DenseMap<Value *, Value *> RecoveredBaseOrigins;
-  DenseMap<Value *, Value *> SafeTableIndices;
   DenseMap<Value *, GeometryRecord> Geometries;
   DenseMap<Value *, Value *> BaseSizes;
   DenseMap<Instruction *, Value *> AccessLengths;
@@ -201,7 +200,7 @@ private:
   std::optional<uint64_t> getAllocationUpperBound(Value *Ptr);
   Value *getRecoveredBase(Value *CompanionBase);
   Value *getSafeTableIndex(IRBuilder<> &IRB, Value *PtrInt);
-  Value *getMemoizedTableIndex(Value *CompanionBase) const;
+  Value *getBaseSize(IRBuilder<> &B, Value *Base, Value *BaseInt);
   bool isAllocationResult(Value *Ptr) const;
   bool isDirectAllocationBase(Value *Ptr) const;
   bool isDefinitelyNonFlexFat(Value *Ptr, SmallPtrSetImpl<Value *> &Seen) const;
@@ -487,7 +486,6 @@ Value *FlexFatSanitizer::getRecoveredBase(Value *CompanionBase) {
       IRB.CreateIntToPtr(G.Base, CompanionBase->getType(), "flexfat.base");
   RecoveredBases[CompanionBase] = Base;
   RecoveredBaseOrigins[Base] = CompanionBase;
-  SafeTableIndices[Base] = G.Index;
   BaseSizes[Base] = G.Size;
   ++BoundsIRGeneration;
   return Base;
@@ -636,13 +634,18 @@ void FlexFatSanitizer::materializeTemporalGeometry(IRBuilder<> &B,
 #endif
 }
 
-Value *FlexFatSanitizer::getMemoizedTableIndex(Value *CompanionBase) const {
-  if (auto It = SafeTableIndices.find(CompanionBase);
-      It != SafeTableIndices.end())
-    return It->second;
-  if (isa<ConstantPointerNull>(CompanionBase))
-    return ConstantInt::get(IntptrTy, 0);
-  return nullptr;
+// The slot size for a companion base. Direct allocation results have no
+// recovery site to record one, so load it where it is needed.
+Value *FlexFatSanitizer::getBaseSize(IRBuilder<> &B, Value *Base,
+                                     Value *BaseInt) {
+  if (Value *Size = BaseSizes.lookup(Base))
+    return Size;
+  if (auto G = Geometries.find(Base); G != Geometries.end())
+    return G->second.Size;
+  return B.CreateZExtOrTrunc(
+      loadFromFixedTable(B, TablesBase, B.getInt64Ty(),
+                         getSafeTableIndex(B, BaseInt)),
+      IntptrTy);
 }
 
 Value *FlexFatSanitizer::getSafeTableIndex(IRBuilder<> &IRB, Value *PtrInt) {
@@ -777,8 +780,6 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
       IRB.SetNoSanitizeMetadata();
       Result.CompanionBase = IRB.CreateAddrSpaceCast(
           Result.CompanionBase, Cast->getType(), "flexfat.base.cast");
-      if (Value *Index = getMemoizedTableIndex(OriginalBase))
-        SafeTableIndices[Result.CompanionBase] = Index;
       if (Value *Size = BaseSizes.lookup(OriginalBase))
         BaseSizes[Result.CompanionBase] = Size;
       BoundsIRGeneration += isa<Instruction>(Result.CompanionBase);
@@ -808,8 +809,6 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
         IRB.SetNoSanitizeMetadata();
         Base = IRB.CreateAddrSpaceCast(Base, Select->getType(),
                                        "flexfat.base.cast");
-        if (Value *Index = getMemoizedTableIndex(RootBounds.CompanionBase))
-          SafeTableIndices[Base] = Index;
         if (Value *Size = BaseSizes.lookup(RootBounds.CompanionBase))
           BaseSizes[Base] = Size;
         BoundsIRGeneration += isa<Instruction>(Base);
@@ -848,34 +847,27 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
             return true;
       return false;
     };
-    bool UseIndexPhi = true;
+    bool UseSizePhi = true;
     SmallPtrSet<Value *, 16> DirectSeen;
     for (Value *Incoming : Phi->incoming_values())
       if (HasDirectAllocation(Incoming, HasDirectAllocation, DirectSeen)) {
-        UseIndexPhi = false;
+        UseSizePhi = false;
         break;
       }
 
     auto *BasePhi =
         PHINode::Create(Phi->getType(), NumIncoming, "flexfat.base", InsertPt);
-    PHINode *IndexPhi =
-        UseIndexPhi
-            ? PHINode::Create(IntptrTy, NumIncoming, "flexfat.region", InsertPt)
-            : nullptr;
-    PHINode *SizePhi = UseIndexPhi ? PHINode::Create(IntptrTy, NumIncoming,
-                                                     "flexfat.size", InsertPt)
-                                   : nullptr;
+    PHINode *SizePhi = UseSizePhi ? PHINode::Create(IntptrTy, NumIncoming,
+                                                    "flexfat.size", InsertPt)
+                                  : nullptr;
     markNoSanitize(BasePhi);
-    if (IndexPhi) {
-      markNoSanitize(IndexPhi);
+    if (SizePhi) {
       markNoSanitize(SizePhi);
       BaseSizes[BasePhi] = SizePhi;
     }
-    BoundsIRGeneration += IndexPhi ? 3 : 1;
+    BoundsIRGeneration += SizePhi ? 2 : 1;
     Result = makeRecord(BasePhi, BaseKind::Dynamic, std::nullopt);
     Bounds[Ptr] = Result;
-    if (IndexPhi)
-      SafeTableIndices[BasePhi] = IndexPhi;
 
     // Complete the companion PHI's predecessor list before recursively
     // resolving any incoming value.  Recovering an invoke result splits its
@@ -885,10 +877,6 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
     for (unsigned I = 0; I != NumIncoming; ++I)
       BasePhi->addIncoming(PoisonValue::get(Phi->getType()),
                            Phi->getIncomingBlock(I));
-    if (IndexPhi)
-      for (unsigned I = 0; I != NumIncoming; ++I)
-        IndexPhi->addIncoming(PoisonValue::get(IntptrTy),
-                              Phi->getIncomingBlock(I));
     if (SizePhi)
       for (unsigned I = 0; I != NumIncoming; ++I)
         SizePhi->addIncoming(PoisonValue::get(IntptrTy),
@@ -905,28 +893,17 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
           IncomingEdges.try_emplace(Phi->getIncomingBlock(I), I);
       if (!IsNew) {
         BasePhi->setIncomingValue(I, BasePhi->getIncomingValue(Edge->second));
-        if (IndexPhi) {
-          IndexPhi->setIncomingValue(I,
-                                     IndexPhi->getIncomingValue(Edge->second));
+        if (SizePhi)
           SizePhi->setIncomingValue(I, SizePhi->getIncomingValue(Edge->second));
-        }
       } else {
         BasePhi->setIncomingValue(I, Incoming.CompanionBase);
-        if (IndexPhi) {
-          Value *IncomingIndex = getMemoizedTableIndex(Incoming.CompanionBase);
-          assert(IncomingIndex &&
-                 "companion base is missing its safe table index");
-          IndexPhi->setIncomingValue(I, IncomingIndex);
-          Value *Size = BaseSizes.lookup(Incoming.CompanionBase);
-          if (!Size) {
-            IRBuilder<> B(Phi->getIncomingBlock(I)->getTerminator());
-            B.SetNoSanitizeMetadata();
-            Size = B.CreateZExtOrTrunc(loadFromFixedTable(B, TablesBase,
-                                                          B.getInt64Ty(),
-                                                          IncomingIndex),
-                                       IntptrTy);
-          }
-          SizePhi->setIncomingValue(I, Size);
+        if (SizePhi) {
+          IRBuilder<> B(Phi->getIncomingBlock(I)->getTerminator());
+          B.SetNoSanitizeMetadata();
+          // Direct allocations disable SizePhi, so only null bases can lack a
+          // recorded size here.
+          SizePhi->setIncomingValue(
+              I, getBaseSize(B, Incoming.CompanionBase, B.getInt64(0)));
         }
       }
       AllNonFlexFat &= Incoming.Kind == BaseKind::NonFlexFat;
@@ -957,23 +934,21 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
             Address < UserAddressLimit ? Address >> RegionSizeLog : 0;
         bool IsManaged = RegionIndex >= ManagedTableBegin &&
                          RegionIndex < ManagedTableBegin + NumSizeClasses;
-        uint64_t BaseAddress = 0;
+        uint64_t AllocSize = 0;
         if (IsManaged) {
           uint64_t ClassIndex = RegionIndex - ManagedTableBegin;
 #ifdef FLEXFAT_CUSTOM_CONFIG
-          uint64_t AllocSize = kFlexFatGenSizes[ClassIndex];
+          AllocSize = kFlexFatGenSizes[ClassIndex];
 #else
-          uint64_t AllocSize = 1ULL << (ClassIndex + MinSizeLog);
+          AllocSize = 1ULL << (ClassIndex + MinSizeLog);
 #endif
-          BaseAddress = Address - Address % AllocSize;
-        } else {
-          RegionIndex = 0;
         }
-
+        uint64_t BaseAddress = IsManaged ? Address - Address % AllocSize : 0;
         Constant *Base =
             ConstantExpr::getIntToPtr(ConstantInt::get(IntptrTy, BaseAddress),
                                       cast<PointerType>(Ptr->getType()));
-        SafeTableIndices[Base] = ConstantInt::get(IntptrTy, RegionIndex);
+        if (IsManaged)
+          BaseSizes[Base] = ConstantInt::get(IntptrTy, AllocSize);
         Result = makeRecord(Base, BaseKind::Dynamic, std::nullopt);
       }
     } else {
@@ -1110,19 +1085,7 @@ bool FlexFatSanitizer::instrumentPointerCheck(Instruction *I, Value *Ptr,
     CheckInsertBefore = ThenTerm;
   }
 
-  Value *RegionIndex = getMemoizedTableIndex(BasePtr);
-  if (!RegionIndex)
-    RegionIndex = getSafeTableIndex(*CheckIRB, BasePtrInt);
-
-  Type *I64Ty = Type::getInt64Ty(M.getContext());
-  Value *AllocSize64 = BaseSizes.lookup(BasePtr);
-  if (!AllocSize64)
-    if (auto G = Geometries.find(BasePtr); G != Geometries.end())
-      AllocSize64 = G->second.Size;
-  if (!AllocSize64)
-    AllocSize64 = loadFromFixedTable(*CheckIRB, TablesBase + 0 * kTablesOffset,
-                                     I64Ty, RegionIndex);
-  Value *AllocSize = CheckIRB->CreateZExtOrTrunc(AllocSize64, IntptrTy);
+  Value *AllocSize = getBaseSize(*CheckIRB, BasePtr, BasePtrInt);
 
   emitOobCheck(*CheckIRB, PtrInt, BasePtrInt, AllocSize, FixedAccessSize,
                SizeInt, CheckInsertBefore, Kind);
@@ -1564,7 +1527,6 @@ bool FlexFatSanitizer::instrumentFunction(Function &F) {
   EscapeIRModified = false;
   RecoveredBases.clear();
   RecoveredBaseOrigins.clear();
-  SafeTableIndices.clear();
   Geometries.clear();
   BaseSizes.clear();
   AccessLengths.clear();

@@ -81,7 +81,8 @@ define i8 @non_flexfat_pointer() {
 
 define i64 @managed_constant_pointer() {
 ; CHECK-LABEL: @managed_constant_pointer(
-; CHECK: load i64, ptr getelementptr inbounds (i64, ptr inttoptr (i64 {{[0-9]+}} to ptr), i64 {{[0-9]+}})
+; CHECK-NOT: load i64
+; CHECK: icmp uge i64 {{.*}}, 15, !nosanitize
 ; CHECK: call void @__flexfat_report_oob
 ; CHECK: load i64, ptr inttoptr (i64 17592186044428 to ptr)
   %v = load i64, ptr inttoptr (i64 17592186044428 to ptr)
