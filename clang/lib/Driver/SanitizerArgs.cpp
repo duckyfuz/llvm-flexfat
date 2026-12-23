@@ -709,7 +709,7 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
         D.Diag(diag::err_drv_argument_only_allowed_with)
             << A->getAsString(Args) << "-fsanitize=flexfat";
     }
-    if (needsFlexFatTBIRt() &&
+    if (FlexFatTBI != llvm::FlexFatTBIMode::Off &&
         (Triple.getArch() != llvm::Triple::aarch64 || !Triple.isOSLinux() ||
          Triple.getEnvironment() == llvm::Triple::GNUILP32 ||
          Args.getLastArgValue(options::OPT_mabi_EQ) == "ilp32"))
