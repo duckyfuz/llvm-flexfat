@@ -995,9 +995,6 @@ Expected<FlexFatSanitizerOptions> parseFlexFatPassOptions(StringRef Params) {
     } else if (Param == "whole-access") {
       Result.CheckWholeAccess = true;
       continue;
-    } else if (Param == "no-whole-access") {
-      Result.CheckWholeAccess = false;
-      continue;
     }
     return make_error<StringError>(
         formatv("invalid FlexFatSanitizer pass parameter '{}'", Param).str(),

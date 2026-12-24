@@ -10,7 +10,6 @@
 #include "flexfat_allocator.h"
 #include "flexfat_config.h"
 #include "flexfat_interface.h"
-#include "flexfat_stack.h"
 #include "interception/interception.h"
 #include "sanitizer_common/sanitizer_allocator.h"
 #include "sanitizer_common/sanitizer_allocator_checks.h"
@@ -287,9 +286,6 @@ INTERCEPTOR(uptr, malloc_usable_size, void *ptr) {
 
 namespace __flexfat {
 void InitializeInterceptors() {
-  static int inited = 0;
-  CHECK_EQ(inited, 0);
-
   INTERCEPT_FUNCTION(malloc);
   INTERCEPT_FUNCTION(free);
   INTERCEPT_FUNCTION(calloc);
@@ -307,6 +303,5 @@ void InitializeInterceptors() {
   INTERCEPT_FUNCTION(memcpy);
   INTERCEPT_FUNCTION(memmove);
   INTERCEPT_FUNCTION(malloc_usable_size);
-  inited = 1;
 }
 } // namespace __flexfat

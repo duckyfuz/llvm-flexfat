@@ -10,7 +10,6 @@
 #include "flexfat_allocator.h"
 #include "flexfat_config.h"
 #include "flexfat_interface.h"
-#include "flexfat_stack.h"
 #include "sanitizer_common/sanitizer_allocator.h"
 #include "sanitizer_common/sanitizer_common.h"
 #include "sanitizer_common/sanitizer_flag_parser.h"
@@ -462,12 +461,6 @@ uptr __flexfat_get_usable_size(uptr ptr) {
     return (uptr)-1;
   return __flexfat::UsableClassSize(size) - (__flexfat::Untag(ptr) - base);
 }
-
-SANITIZER_INTERFACE_ATTRIBUTE
-void *__flexfat_malloc(uptr size) { return __flexfat::Allocate(size); }
-
-SANITIZER_INTERFACE_ATTRIBUTE
-void __flexfat_free(void *ptr) { __flexfat::Deallocate(ptr); }
 
 #ifdef FLEXFAT_TEMPORAL_TBI
 #ifdef FLEXFAT_TBI_PRIOR_BYTE

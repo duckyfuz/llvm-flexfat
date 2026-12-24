@@ -40,7 +40,6 @@ set(FLEXFAT_HEADERS
   flexfat_config.h
   flexfat_layout.h
   flexfat_interface.h
-  flexfat_stack.h
 )
 
 set(FLEXFAT_CFLAGS ${SANITIZER_COMMON_CFLAGS})

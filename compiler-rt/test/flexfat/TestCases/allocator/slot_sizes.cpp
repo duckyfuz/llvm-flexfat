@@ -31,8 +31,8 @@ int main() {
         checkFits(request, alignment);
   }
 
-  void *p = __flexfat_malloc(0);
+  char *p = allocate(0);
   assert(usableSize(p) >= 1);
-  __flexfat_free(p);
-  assert(!__flexfat_malloc(SIZE_MAX));
+  free(p);
+  assert(!malloc(opaque(SIZE_MAX)));
 }

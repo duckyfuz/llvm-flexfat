@@ -12,8 +12,6 @@ uintptr_t __flexfat_get_base(uintptr_t);
 uintptr_t __flexfat_get_size(uintptr_t);
 uintptr_t __flexfat_get_offset(uintptr_t);
 uintptr_t __flexfat_get_usable_size(uintptr_t);
-void *__flexfat_malloc(size_t);
-void __flexfat_free(void *);
 void __flexfat_check_temporal(uintptr_t, uintptr_t, int);
 }
 

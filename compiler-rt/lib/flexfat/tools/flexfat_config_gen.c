@@ -193,7 +193,6 @@ int main(int argc, char *argv[]) {
           "===-----------------------------------------------------------------"
           "-----===//\n"
           "\n"
-          "#pragma once\n"
           "#ifndef LF_CONFIG_GENERATED_H\n"
           "#define LF_CONFIG_GENERATED_H\n"
           "\n"

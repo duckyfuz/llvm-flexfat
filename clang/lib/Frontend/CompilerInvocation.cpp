@@ -1829,24 +1829,6 @@ bool CompilerInvocation::ParseCodeGenArgs(CodeGenOptions &Opts, ArgList &Args,
 #include "clang/Options/Options.inc"
 #undef CODEGEN_OPTION_WITH_MARSHALLING
 
-  for (const Arg *A :
-       Args.filtered(OPT_sanitize_flexfat_tbi_EQ,
-                     OPT_fsanitize_flexfat_check_whole_access,
-                     OPT_fno_sanitize_flexfat_check_whole_access)) {
-    if (!LangOpts->Sanitize.has(SanitizerKind::FlexFat))
-      Diags.Report(diag::err_drv_argument_only_allowed_with)
-          << A->getAsString(Args) << "-fsanitize=flexfat";
-  }
-  llvm::FlexFatTBIMode FlexFatTBI = Opts.getSanitizeFlexFatTBI();
-  if (FlexFatTBI != llvm::FlexFatTBIMode::Off) {
-    const Arg *A = Args.getLastArg(OPT_sanitize_flexfat_tbi_EQ);
-    if (T.getArch() != llvm::Triple::aarch64 || !T.isOSLinux() ||
-        T.getEnvironment() == llvm::Triple::GNUILP32 ||
-        Args.getLastArgValue(OPT_target_abi) == "ilp32")
-      Diags.Report(diag::err_drv_unsupported_opt_for_target)
-          << A->getAsString(Args) << T.str();
-  }
-
   // At O0 we want to fully disable inlining outside of cases marked with
   // 'alwaysinline' that are required for correctness.
   if (Opts.OptimizationLevel == 0) {

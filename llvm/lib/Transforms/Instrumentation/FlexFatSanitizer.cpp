@@ -10,7 +10,6 @@
 #include "llvm/Transforms/Instrumentation/FlexFatSanitizer.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
-#include "llvm/ADT/Statistic.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/MemoryBuiltins.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
@@ -39,13 +38,6 @@
 using namespace llvm;
 
 #define DEBUG_TYPE "flexfat"
-
-STATISTIC(NumInstrumentedLoads, "Number of loads instrumented");
-STATISTIC(NumInstrumentedStores, "Number of stores instrumented");
-STATISTIC(NumInstrumentedAtomics, "Number of atomic operations instrumented");
-STATISTIC(NumInstrumentedMemIntrinsics,
-          "Number of mem intrinsics instrumented");
-STATISTIC(NumInstrumentedEscapes, "Number of pointer escapes instrumented");
 
 namespace {
 
@@ -230,8 +222,6 @@ private:
   }
   bool instrumentMemoryAccess(Instruction *I, Value *Ptr, Type *AccessTy,
                               CheckKind Kind);
-  bool instrumentMemoryRange(Instruction *I, Value *Ptr, Value *Size,
-                             CheckKind Kind);
   bool instrumentPointerEscape(Instruction *I, Value *Ptr, CheckKind Kind);
   // Check-only pointer and path predicate. Never change the program's store.
   DenseMap<Value *, std::pair<Value *, Value *>> StoreEscapeOperands;
@@ -995,23 +985,7 @@ bool FlexFatSanitizer::instrumentMemoryAccess(Instruction *I, Value *Ptr,
   }
   uint64_t CheckedSize =
       Options.CheckWholeAccess ? AccessSize.getFixedValue() : 0;
-  if (!instrumentPointerCheck(I, Ptr, CheckedSize, nullptr, Kind))
-    return false;
-  if (isa<LoadInst>(I))
-    NumInstrumentedLoads++;
-  else if (isa<StoreInst>(I))
-    NumInstrumentedStores++;
-  else
-    NumInstrumentedAtomics++;
-  return true;
-}
-
-bool FlexFatSanitizer::instrumentMemoryRange(Instruction *I, Value *Ptr,
-                                             Value *Size, CheckKind Kind) {
-  if (!instrumentPointerCheck(I, Ptr, 0, Size, Kind))
-    return false;
-  NumInstrumentedMemIntrinsics++;
-  return true;
+  return instrumentPointerCheck(I, Ptr, CheckedSize, nullptr, Kind);
 }
 
 std::pair<Value *, Value *>
@@ -1213,10 +1187,7 @@ bool FlexFatSanitizer::instrumentPointerEscape(Instruction *I, Value *Ptr,
     }
     Ptr = Safe;
   }
-  if (!instrumentPointerCheck(CheckBefore, Ptr, 0, nullptr, Kind))
-    return false;
-  NumInstrumentedEscapes++;
-  return true;
+  return instrumentPointerCheck(CheckBefore, Ptr, 0, nullptr, Kind);
 }
 
 /// List the operands of I to check, in check order.
@@ -1409,7 +1380,7 @@ bool FlexFatSanitizer::instrumentFunction(Function &F) {
         Op.AccessTy ? instrumentMemoryAccess(Op.Inst, Op.Pointer, Op.AccessTy,
                                              Op.Kind)
         : Op.Length
-            ? instrumentMemoryRange(Op.Inst, Op.Pointer, Op.Length, Op.Kind)
+            ? instrumentPointerCheck(Op.Inst, Op.Pointer, 0, Op.Length, Op.Kind)
             : instrumentPointerEscape(Op.Inst, Op.Pointer, Op.Kind);
   // A fatal spatial failure cannot continue into the temporal observation.
   // Its successful edge also proves that the companion base names this slot.
