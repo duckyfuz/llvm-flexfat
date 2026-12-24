@@ -32,7 +32,6 @@
 // LTO: Running pass: InlinerPass
 // LTO-NOT: Running pass: FlexFatSanitizerPass
 
-// Profiling and frontend callbacks must not be inserted by the second pipeline.
 // RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O2 -fprofile-instrument=llvm -fdebug-pass-manager -emit-llvm -o /dev/null %s 2>&1 | FileCheck %s --check-prefix=PGO
 // PGO: Running pass: PGOInstrumentationGen
 // PGO-NOT: Running pass: PGOInstrumentationGen

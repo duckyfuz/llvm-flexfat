@@ -1,12 +1,11 @@
+// REQUIRES: aarch64-registered-target
 // RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O0 -emit-llvm -o /dev/null %s
 // RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O2 -emit-llvm -o /dev/null %s
 // RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O3 -emit-llvm -o /dev/null %s
-// REQUIRES: aarch64-registered-target
 // RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O2 -fsanitize-flexfat-tbi=last-byte -emit-llvm -o /dev/null %s
-// RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O2 -fsanitize-flexfat-tbi=last-byte -fsanitize-flexfat-tbi=prior-byte -emit-llvm -o /dev/null %s
-// RUN: %if !flexfat-custom-config %{ %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O2 -fsanitize-flexfat-tbi=last-byte -fsanitize-flexfat-tbi=shadow -emit-llvm -o /dev/null %s %}
+// RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O2 -fsanitize-flexfat-tbi=prior-byte -emit-llvm -o /dev/null %s
+// RUN: %if !flexfat-custom-config %{ %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O2 -fsanitize-flexfat-tbi=shadow -emit-llvm -o /dev/null %s %}
 
-// SPEC 403.gcc: duplicate switch edges need compatible companion PHIs for SimplifyCFG.
 typedef struct node {
   int code;
   struct node *next;
