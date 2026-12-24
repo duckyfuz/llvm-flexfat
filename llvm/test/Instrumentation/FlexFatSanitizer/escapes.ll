@@ -1,4 +1,5 @@
-; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s
+; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,SPATIAL
+; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=TBI
 
 target triple = "aarch64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
@@ -213,4 +214,20 @@ define i1 @compare_integers(ptr %p, i64 %n) {
   %p.int = ptrtoint ptr %p to i64
   %after = icmp uge i64 %end.int, %p.int
   ret i1 %after
+}
+
+define void @foreign_minus_one() {
+; SPATIAL-LABEL: @foreign_minus_one(
+; SPATIAL: [[OOB:%.*]] = icmp uge i64 {{.*}}, [[SIZE:%.*]], !nosanitize
+; SPATIAL: [[LIMITED:%.*]] = icmp ne i64 [[SIZE]], -1
+; SPATIAL: [[REPORT:%.*]] = and i1 [[OOB]], [[LIMITED]]
+; SPATIAL: br i1 [[REPORT]]
+; SPATIAL: call void @__flexfat_report_oob
+; SPATIAL: call void @sink
+; TBI-LABEL: @foreign_minus_one(
+; TBI-NOT: icmp ne i64 {{.*}}, -1
+; TBI: call void @__flexfat_report_oob
+; TBI: call void @sink
+  call void @sink(ptr inttoptr (i64 -1 to ptr))
+  ret void
 }

@@ -373,6 +373,10 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
     // one-past pointers remain strictly inside the slot. Reject slot-boundary
     // escapes before storing/reloading them can recover a neighbouring base.
     IsOOB = IRB.CreateICmpUGE(Diff, AccessBound);
+    // Without TBI, the address -1 equals the unlimited size of foreign memory.
+    if (isEscapeCheck(Kind) && !Options.hasTBI())
+      IsOOB = IRB.CreateAnd(
+          IsOOB, IRB.CreateICmpNE(AllocSize, IRB.getInt64(-1)));
   } else {
     Value *AccessSize = DynAccessSize;
     if (!AccessSize)
