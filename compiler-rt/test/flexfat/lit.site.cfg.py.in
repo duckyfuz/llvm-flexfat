@@ -1,9 +1,10 @@
 @LIT_SITE_CFG_IN_HEADER@
 
-config.name_suffix = "@FLEXFAT_TEST_CONFIG_SUFFIX@"
+config.name_suffix = "-@FLEXFAT_TEST_TARGET_ARCH@-tbi-@FLEXFAT_TEST_TBI@"
 config.target_cflags = "@FLEXFAT_TEST_TARGET_CFLAGS@"
 config.clang = "@FLEXFAT_TEST_TARGET_CC@"
 config.target_arch = "@FLEXFAT_TEST_TARGET_ARCH@"
+config.flexfat_tbi = "@FLEXFAT_TEST_TBI@"
 config.flexfat_custom_config = @FLEXFAT_CUSTOM_CONFIG_ENABLED@
 
 lit_config.load_config(config, "@COMPILER_RT_BINARY_DIR@/test/lit.common.configured")
