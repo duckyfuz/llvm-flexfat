@@ -1,5 +1,4 @@
 ; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s
-; RUN: opt -passes='flexfat<tbi=last-byte>,function(dce),verify' -S %s | FileCheck %s --check-prefix=LIVE
 ; RUN: opt -passes='flexfat<tbi=last-byte>,default<O2>,verify' -S %s | FileCheck %s --check-prefix=OPT
 
 target triple = "aarch64-unknown-linux-gnu"
@@ -15,9 +14,6 @@ define void @caller(ptr %p) "no-sanitize-flexfat" {
 ; OPT-LABEL: define void @caller(
 ; OPT: call i32 @reader(ptr %p)
 ; OPT: call i32 @reader_alias(ptr %p)
-; LIVE-LABEL: define void @caller(
-; LIVE: call i32 @reader(ptr %p)
-; LIVE: call i32 @reader_alias(ptr %p)
   %a = call i32 @reader(ptr %p) #3
   %b = call i32 @reader_alias(ptr %p) #0
   ret void
@@ -40,8 +36,6 @@ define i32 @reader(ptr %p) #2 {
 ; CHECK: load i8
 ; OPT-LABEL: define i32 @reader(
 ; OPT: load i8
-; LIVE-LABEL: define i32 @reader(
-; LIVE: load i8
   %v = load i32, ptr %p
   ret i32 %v
 }

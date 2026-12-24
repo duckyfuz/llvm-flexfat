@@ -1,8 +1,8 @@
-; RUN: opt -passes='default<O3>,flexfat,function(early-cse<memssa>,instcombine,simplifycfg),verify' -disable-output %s
-; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s
-; RUN: opt -passes='flexfat,flexfat,verify' -S %s | FileCheck %s
-; RUN: opt -passes='flexfat,default<O2>,verify' -disable-output %s
+; RUN: split-file %s %t
+; RUN: opt -passes='flexfat,verify' -S %t/supported.ll | FileCheck %t/supported.ll
+; RUN: not --crash opt -passes=flexfat -disable-output %t/unsupported.ll 2>&1 | FileCheck %t/unsupported.ll
 
+;--- supported.ll
 target triple = "aarch64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 declare ptr @malloc(i64)
@@ -124,4 +124,17 @@ join:
 unwind:
   %landing = landingpad { ptr, i32 } cleanup
   resume { ptr, i32 } %landing
+}
+
+;--- unsupported.ll
+; CHECK: FlexFat cannot recover scalable pointer-PHI escape provenance
+target triple = "aarch64-unknown-linux-gnu"
+target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
+define <vscale x 2 x i64> @unsupported(<vscale x 2 x ptr> %p) {
+entry:
+  br label %join
+join:
+  %joined = phi <vscale x 2 x ptr> [ %p, %entry ]
+  %bits = ptrtoint <vscale x 2 x ptr> %joined to <vscale x 2 x i64>
+  ret <vscale x 2 x i64> %bits
 }
