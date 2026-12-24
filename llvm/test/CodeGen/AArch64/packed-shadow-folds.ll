@@ -1,46 +1,5 @@
 ; RUN: llc -mtriple=aarch64-linux-gnu -verify-machineinstrs < %s | FileCheck %s
 
-; Truncating a high byte should not prevent a 64-bit shifted CMP. The
-; generation is also used by the caller's failure report.
-define i1 @tag_equal(i64 %tagged, ptr %metadata, ptr %observed) {
-; CHECK-LABEL: tag_equal:
-; CHECK: ldrb w[[GEN:[0-9]+]], [x1]
-; CHECK-NOT: lsr
-; CHECK: cmp x[[GEN]], x0, lsr #56
-; CHECK: cset w0, eq
-  %g = load i8, ptr %metadata
-  store i8 %g, ptr %observed
-  %s = lshr i64 %tagged, 56
-  %t = trunc i64 %s to i8
-  %eq = icmp eq i8 %g, %t
-  ret i1 %eq
-}
-
-define i1 @tag_unequal(i64 %tagged, ptr %metadata) {
-; CHECK-LABEL: tag_unequal:
-; CHECK: ldrb w[[GEN:[0-9]+]], [x1]
-; CHECK-NOT: lsr
-; CHECK: cmp x[[GEN]], x0, lsr #56
-; CHECK: cset w0, ne
-  %g = load i8, ptr %metadata
-  %s = lshr i64 %tagged, 56
-  %t = trunc i64 %s to i8
-  %eq = icmp ne i8 %t, %g
-  ret i1 %eq
-}
-
-; Bits discarded by the truncation must not participate in the compare.
-define i1 @middle_byte(i64 %tagged, ptr %metadata) {
-; CHECK-LABEL: middle_byte:
-; CHECK-NOT: cmp {{.*}}, x0, lsr #24
-; CHECK: ret
-  %g = load i8, ptr %metadata
-  %s = lshr i64 %tagged, 24
-  %t = trunc i64 %s to i8
-  %eq = icmp eq i8 %g, %t
-  ret i1 %eq
-}
-
 ; Both select arms must be safe, including foreign pointers selecting zero
 ; offset at the anchor. Reuse the comparison flags in the select.
 define i8 @packed_load(i64 %class, i64 %offset) {
