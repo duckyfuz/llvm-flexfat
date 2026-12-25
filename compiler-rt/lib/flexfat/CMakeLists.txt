@@ -20,7 +20,7 @@ if(FLEXFAT_SIZES_CFG)
   # Make the generated header visible to all sources in this directory.
   include_directories(${CMAKE_CURRENT_BINARY_DIR})
 
-  # Activate the custom-config code paths in the runtime AND the LLVM pass.
+  # Activate the custom-config code paths in the runtime.
   list(APPEND FLEXFAT_COMMON_DEFINITIONS FLEXFAT_CUSTOM_CONFIG=1)
 
   message(STATUS "FlexFat: custom config enabled: ${FLEXFAT_SIZES_CFG}")
