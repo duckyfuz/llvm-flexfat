@@ -120,8 +120,7 @@ void MakeAllocationAccessible(uptr ptr) {
 
 // This is lowfat_malloc_index(): free-list first, then fresh space. No payload
 // clearing or right-biased placement. The interceptor owns libc fallback.
-void *Allocate(uptr size) {
-  uptr index = AllocationClass(size);
+static void *AllocateFromClass(uptr index, uptr size) {
   if (index >= kNumSizeClasses)
     return nullptr;
   uptr alloc_size = SizeClassToSize(index);
@@ -164,13 +163,27 @@ void *Allocate(uptr size) {
   }
 }
 
-// lowfat_posix_memalign(): use the minimum-alignment allocation directly,
+void *Allocate(uptr size) {
+  return AllocateFromClass(AllocationClass(size), size);
+}
+
+// Interior-free checks need every allocation to start its slot. Without them,
+// follow lowfat_posix_memalign(): use the minimum-alignment allocation directly,
 // choose an alignment-sized slot for small objects, otherwise overallocate
 // and return an aligned interior pointer. Preserve a TBI tag while rounding.
 void *AllocateAligned(uptr size, uptr alignment) {
   CHECK(IsPowerOfTwo(alignment));
   if (alignment <= kMinSize)
     return Allocate(size);
+#ifdef FLEXFAT_CHECK_INTERIOR_FREE
+  // Slots sit at multiples of their class size, so a class whose size is a
+  // multiple of the alignment has aligned slot bases.
+  uptr index = AllocationClass(size);
+  while (index < kNumSizeClasses &&
+         !IsAligned(SizeClassToSize(index), alignment))
+    ++index;
+  return AllocateFromClass(index, size);
+#else
   if (size < alignment)
     return Allocate(alignment - 1);
   if (size > ~(uptr)0 - (alignment - 1))
@@ -181,4 +194,5 @@ void *AllocateAligned(uptr size, uptr alignment) {
   uptr raw = Untag(reinterpret_cast<uptr>(ptr));
   uptr aligned = RoundUpTo(raw, alignment);
   return reinterpret_cast<void *>(TagPointer(aligned, PointerTag((uptr)ptr)));
+#endif
 }
