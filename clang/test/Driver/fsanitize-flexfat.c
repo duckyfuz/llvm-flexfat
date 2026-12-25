@@ -25,6 +25,26 @@
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-check-whole-access %s 2>&1 | FileCheck %s --check-prefix=WHOLE
 // WHOLE: "-fsanitize-flexfat-check-whole-access"
 
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=off -fsanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=RIGHT -DARCHIVE=flexfat_right_align
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -fsanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=RIGHT -DARCHIVE=flexfat_tbi_last_byte_right_align
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=prior-byte -fsanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=RIGHT -DARCHIVE=flexfat_tbi_prior_byte_right_align
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=shadow -fsanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=RIGHT -DARCHIVE=flexfat_tbi_right_align
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=packed-shadow -fsanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=RIGHT -DARCHIVE=flexfat_tbi_packed_shadow_right_align
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fno-sanitize-flexfat-right-align -fsanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=RIGHT -DARCHIVE=flexfat_right_align
+// RUN: %clang -### -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=RIGHT -DARCHIVE=flexfat_right_align
+// RIGHT: "-fsanitize-flexfat-right-align"
+// RIGHT-NOT: libclang_rt.flexfat
+// RIGHT: libclang_rt.[[ARCHIVE]]{{(-x86_64)?}}.a
+// RIGHT-NOT: libclang_rt.flexfat
+
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat %s 2>&1 | FileCheck %s --check-prefix=NO-RIGHT
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -fno-sanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=NO-RIGHT
+// RUN: %clang -### -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -fno-sanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=NO-RIGHT
+// NO-RIGHT-NOT: "-fsanitize-flexfat-right-align"
+// NO-RIGHT-NOT: right_align
+// NO-RIGHT: libclang_rt.flexfat{{(-x86_64)?}}.a
+// NO-RIGHT-NOT: right_align
+
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=off -fsanitize-flexfat-tbi=last-byte %s 2>&1 | FileCheck %s --check-prefix=LAST-BYTE
 
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=invalid -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=INVALID
@@ -35,6 +55,7 @@
 
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-tbi=last-byte -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-check-whole-access -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
+// RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-right-align -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
 // DEPENDENCY: only allowed with '-fsanitize=flexfat'
 
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-recover=flexfat -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=RECOVER

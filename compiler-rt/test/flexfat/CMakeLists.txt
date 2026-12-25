@@ -25,13 +25,19 @@ foreach(arch ${FLEXFAT_SUPPORTED_ARCH})
   endif()
 
   foreach(FLEXFAT_TEST_TBI ${tbi_modes})
-    set(site_dir ${CMAKE_CURRENT_BINARY_DIR}/${arch}-tbi-${FLEXFAT_TEST_TBI})
-    configure_lit_site_cfg(
-      ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
-      ${site_dir}/lit.site.cfg.py
-      MAIN_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py"
-    )
-    list(APPEND FLEXFAT_TESTSUITES ${site_dir})
+    foreach(FLEXFAT_TEST_RIGHT_ALIGN False True)
+      set(FLEXFAT_TEST_SUITE ${arch}-tbi-${FLEXFAT_TEST_TBI})
+      if(FLEXFAT_TEST_RIGHT_ALIGN)
+        string(APPEND FLEXFAT_TEST_SUITE -right-align)
+      endif()
+      set(site_dir ${CMAKE_CURRENT_BINARY_DIR}/${FLEXFAT_TEST_SUITE})
+      configure_lit_site_cfg(
+        ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
+        ${site_dir}/lit.site.cfg.py
+        MAIN_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py"
+      )
+      list(APPEND FLEXFAT_TESTSUITES ${site_dir})
+    endforeach()
   endforeach()
 endforeach()
 

@@ -61,27 +61,33 @@ if(COMPILER_RT_HAS_FLEXFAT)
     RTSanitizerCommonLibc
     RTSanitizerCommonSymbolizer
     RTSanitizerCommonSymbolizerInternal)
-  add_compiler_rt_runtime(clang_rt.flexfat
-    STATIC
-    ARCHS ${FLEXFAT_SUPPORTED_ARCH}
-    OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
-    DEFS ${FLEXFAT_COMMON_DEFINITIONS}
-    ${FLEXFAT_RUNTIME_ARGS})
-  if("aarch64" IN_LIST FLEXFAT_SUPPORTED_ARCH)
-    # The unsuffixed TBI runtime implements direct shadow storage.
-    set(FLEXFAT_TBI_VARIANTS _last_byte _prior_byte)
-    if(NOT FLEXFAT_SIZES_CFG)
-      list(APPEND FLEXFAT_TBI_VARIANTS _shadow _packed_shadow)
-    endif()
-    foreach(variant ${FLEXFAT_TBI_VARIANTS})
-      string(TOUPPER "FLEXFAT_TBI${variant}=1" storage)
-      string(REGEX REPLACE "^_shadow$" "" suffix "${variant}")
-      add_compiler_rt_runtime(clang_rt.flexfat_tbi${suffix}
-        STATIC
-        ARCHS aarch64
-        OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
-        DEFS ${FLEXFAT_COMMON_DEFINITIONS} FLEXFAT_TEMPORAL_TBI=1 ${storage}
-        ${FLEXFAT_RUNTIME_ARGS})
-    endforeach()
+  # The unsuffixed TBI runtime implements direct shadow storage.
+  set(FLEXFAT_TBI_VARIANTS _last_byte _prior_byte)
+  if(NOT FLEXFAT_SIZES_CFG)
+    list(APPEND FLEXFAT_TBI_VARIANTS _shadow _packed_shadow)
   endif()
+  foreach(placement "" _right_align)
+    set(definitions ${FLEXFAT_COMMON_DEFINITIONS})
+    if(placement)
+      list(APPEND definitions FLEXFAT_RIGHT_ALIGN=1)
+    endif()
+    add_compiler_rt_runtime(clang_rt.flexfat${placement}
+      STATIC
+      ARCHS ${FLEXFAT_SUPPORTED_ARCH}
+      OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
+      DEFS ${definitions}
+      ${FLEXFAT_RUNTIME_ARGS})
+    if("aarch64" IN_LIST FLEXFAT_SUPPORTED_ARCH)
+      foreach(variant ${FLEXFAT_TBI_VARIANTS})
+        string(TOUPPER "FLEXFAT_TBI${variant}=1" storage)
+        string(REGEX REPLACE "^_shadow$" "" suffix "${variant}")
+        add_compiler_rt_runtime(clang_rt.flexfat_tbi${suffix}${placement}
+          STATIC
+          ARCHS aarch64
+          OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
+          DEFS ${definitions} FLEXFAT_TEMPORAL_TBI=1 ${storage}
+          ${FLEXFAT_RUNTIME_ARGS})
+      endforeach()
+    endif()
+  endforeach()
 endif()

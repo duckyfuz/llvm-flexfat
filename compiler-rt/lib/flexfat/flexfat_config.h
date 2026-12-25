@@ -65,6 +65,15 @@ inline uptr UsableClassSize(uptr size) {
   return size - 1;
 }
 
+// Right-align mode ends each object at the slot's reserved last byte, instead
+// of starting it at the slot base. No allocation function then guarantees any
+// alignment, and an underflow that stays inside the slot is not detected.
+#ifdef FLEXFAT_RIGHT_ALIGN
+constexpr bool kRightAlign = true;
+#else
+constexpr bool kRightAlign = false;
+#endif
+
 //===----------------------------------------------------------------------===//
 // Size Class Configuration
 //===----------------------------------------------------------------------===//

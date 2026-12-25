@@ -116,9 +116,11 @@ INTERCEPTOR(void *, realloc, void *ptr, uptr size) {
   uptr old_class_size = __flexfat::GetSize((uptr)ptr);
   uptr old_base = __flexfat::GetBase((uptr)ptr);
   uptr old_offset = __flexfat::Untag((uptr)ptr) - old_base;
+  uptr old_usable = __flexfat::UsableClassSize(old_class_size) - old_offset;
   uptr index = __flexfat::AllocationClass(size);
+  // A right-aligned object must also move to shrink.
   if (index == __flexfat::GetRegionIndex((uptr)ptr) &&
-      size <= __flexfat::UsableClassSize(old_class_size) - old_offset) {
+      (__flexfat::kRightAlign ? size == old_usable : size <= old_usable)) {
     // lowfat_realloc() keeps allocations in the same class in place and
     // makes the complete slot accessible, including any former guard pages.
     __flexfat::MakeAllocationAccessible((uptr)ptr);
@@ -131,7 +133,6 @@ INTERCEPTOR(void *, realloc, void *ptr, uptr size) {
   // LowFat tracks the slot size rather than the original request. Unprotect
   // it before copying, since large allocations may contain inaccessible pages.
   __flexfat::MakeAllocationAccessible((uptr)ptr);
-  uptr old_usable = __flexfat::UsableClassSize(old_class_size) - old_offset;
   internal_memcpy(new_ptr, ptr, Min(size, old_usable));
   __flexfat::Deallocate(ptr);
   return new_ptr;
@@ -240,7 +241,7 @@ static inline void check_bounds(const void *ptr, uptr access_size,
     // allocation: UINTPTR_MAX would print as -1 in the signed diagnostic.
     uptr report_ptr = access_size <= ~(uptr)0 - start ? start + access_size
                                                       : base + bound + 1;
-    __flexfat_report_oob(report_ptr, base, bound, is_write);
+    FLEXFAT_REPORT_OOB(report_ptr, base, bound, is_write);
   }
 }
 

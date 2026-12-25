@@ -702,11 +702,16 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
       D.Diag(diag::err_drv_unsupported_option_argument)
           << FlexFatModeArg->getSpelling() << FlexFatModeArg->getValue();
   }
+  FlexFatRightAlign =
+      Args.hasFlag(options::OPT_fsanitize_flexfat_right_align,
+                   options::OPT_fno_sanitize_flexfat_right_align, false);
   if (DiagnoseErrors) {
     for (const Arg *A : Args.filtered(
              options::OPT_sanitize_flexfat_tbi_EQ,
              options::OPT_fsanitize_flexfat_check_whole_access,
-             options::OPT_fno_sanitize_flexfat_check_whole_access)) {
+             options::OPT_fno_sanitize_flexfat_check_whole_access,
+             options::OPT_fsanitize_flexfat_right_align,
+             options::OPT_fno_sanitize_flexfat_right_align)) {
       if (!(Kinds & SanitizerKind::FlexFat))
         D.Diag(diag::err_drv_argument_only_allowed_with)
             << A->getAsString(Args) << "-fsanitize=flexfat";
@@ -1350,6 +1355,10 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
   if (const Arg *A = Args.getLastArg(
           options::OPT_fsanitize_flexfat_check_whole_access,
           options::OPT_fno_sanitize_flexfat_check_whole_access))
+    A->render(Args, CmdArgs);
+  if (const Arg *A =
+          Args.getLastArg(options::OPT_fsanitize_flexfat_right_align,
+                          options::OPT_fno_sanitize_flexfat_right_align))
     A->render(Args, CmdArgs);
 
   // Translate available CoverageFeatures to corresponding clang-cc1 flags.

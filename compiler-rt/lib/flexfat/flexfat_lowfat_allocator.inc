@@ -119,12 +119,16 @@ void MakeAllocationAccessible(uptr ptr) {
 }
 
 // This is lowfat_malloc_index(): free-list first, then fresh space. No payload
-// clearing or right-biased placement. The interceptor owns libc fallback.
+// clearing. The interceptor owns libc fallback.
 void *Allocate(uptr size) {
   uptr index = AllocationClass(size);
   if (index >= kNumSizeClasses)
     return nullptr;
   uptr alloc_size = SizeClassToSize(index);
+  uptr offset = kRightAlign ? UsableClassSize(alloc_size) - size : 0;
+  // The part of the slot to unprotect. A right-aligned object needs the slot's
+  // end, and the free list needs its base.
+  uptr accessible = kRightAlign ? alloc_size : size;
   RegionAllocator &info = region_allocators[index];
   uptr base;
   {
@@ -135,7 +139,7 @@ void *Allocate(uptr size) {
       base = reinterpret_cast<uptr>(block);
       if (alloc_size >= BigObjectSize()) {
         uptr begin = PagesBase(base) + GetPageSizeCached();
-        uptr end = PagesBase(base) + PagesSize(base, size);
+        uptr end = PagesBase(base) + PagesSize(base, accessible);
         if (begin < end)
           CHECK(MprotectReadWrite(begin, end - begin));
       }
@@ -146,7 +150,7 @@ void *Allocate(uptr size) {
       info.freeptr = base + alloc_size;
       if (info.freeptr > info.accessptr) {
         uptr begin = PagesBase(base);
-        uptr bytes = Max(PagesSize(base, size), BigObjectSize());
+        uptr bytes = Max(PagesSize(base, accessible), BigObjectSize());
         bytes = Min(bytes, info.endptr - begin);
         CHECK(MprotectReadWrite(begin, bytes));
         info.accessptr = begin + bytes;
@@ -157,9 +161,9 @@ void *Allocate(uptr size) {
     uptr recovered_base;
     auto *entry = TemporalEntry(base, recovered_base);
     CHECK(entry);
-    return reinterpret_cast<void *>(TagPointer(base, *entry));
+    return reinterpret_cast<void *>(TagPointer(base + offset, *entry));
 #else
-    return reinterpret_cast<void *>(base);
+    return reinterpret_cast<void *>(base + offset);
 #endif
   }
 }
@@ -167,9 +171,10 @@ void *Allocate(uptr size) {
 // lowfat_posix_memalign(): use the minimum-alignment allocation directly,
 // choose an alignment-sized slot for small objects, otherwise overallocate
 // and return an aligned interior pointer. Preserve a TBI tag while rounding.
+// Right-align mode ignores the alignment.
 void *AllocateAligned(uptr size, uptr alignment) {
   CHECK(IsPowerOfTwo(alignment));
-  if (alignment <= kMinSize)
+  if (kRightAlign || alignment <= kMinSize)
     return Allocate(size);
   if (size < alignment)
     return Allocate(alignment - 1);
