@@ -183,7 +183,7 @@ void *AllocateAligned(uptr size, uptr alignment) {
   while (index < kNumSizeClasses &&
          !IsAligned(SizeClassToSize(index), alignment))
     ++index;
-  return AllocateFromClass(index, size);
+  return AllocateFromClass(index, Max(size, alignment - 1));
 #else
   if (size < alignment)
     return Allocate(alignment - 1);

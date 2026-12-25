@@ -17,6 +17,8 @@ static char *allocateAligned(size_t size, size_t alignment) {
   assert(untag(p) % alignment == 0);
   if (size)
     p[0] = p[opaque(size - 1)] = 1;
+  if (size < alignment)
+    memset(p, 1, alignment - 1);
   return p;
 }
 
