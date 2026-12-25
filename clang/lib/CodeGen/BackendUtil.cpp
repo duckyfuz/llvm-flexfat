@@ -1021,6 +1021,21 @@ void EmitAssemblyHelper::RunOptimizationPipeline(
   // preset TLI.
   std::unique_ptr<TargetLibraryInfoImpl> TLII(
       llvm::driver::createTLII(TargetTriple, CodeGenOpts.getVecLib()));
+  // FlexFat's right-align mode ignores the requested alignment, but LLVM infers
+  // it for the aligned allocation functions that it recognizes.
+  if (CodeGenOpts.SanitizeFlexFatRightAlign)
+    for (LibFunc F :
+         {LibFunc_aligned_alloc, LibFunc_memalign, LibFunc_ZnwjSt11align_val_t,
+          LibFunc_ZnwjSt11align_val_tRKSt9nothrow_t,
+          LibFunc_ZnwmSt11align_val_t, LibFunc_ZnwmSt11align_val_t12__hot_cold_t,
+          LibFunc_ZnwmSt11align_val_tRKSt9nothrow_t,
+          LibFunc_ZnwmSt11align_val_tRKSt9nothrow_t12__hot_cold_t,
+          LibFunc_ZnajSt11align_val_t,
+          LibFunc_ZnajSt11align_val_tRKSt9nothrow_t,
+          LibFunc_ZnamSt11align_val_t, LibFunc_ZnamSt11align_val_t12__hot_cold_t,
+          LibFunc_ZnamSt11align_val_tRKSt9nothrow_t,
+          LibFunc_ZnamSt11align_val_tRKSt9nothrow_t12__hot_cold_t})
+      TLII->setUnavailable(F);
   FAM.registerPass([&] { return TargetLibraryAnalysis(*TLII); });
 
   // Register all the basic analyses with the managers.
