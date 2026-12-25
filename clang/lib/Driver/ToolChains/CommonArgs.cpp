@@ -1729,11 +1729,16 @@ collectSanitizerRuntimes(const ToolChain &TC, const ArgList &Args,
       StaticRuntimes.push_back("scudo_standalone_cxx");
   }
   if (SanArgs.needsFlexFatRt()) {
-    // Indexed by FlexFatTBIMode.
-    static constexpr const char *Runtimes[] = {
-        "flexfat", "flexfat_tbi_last_byte", "flexfat_tbi_prior_byte",
-        "flexfat_tbi", "flexfat_tbi_packed_shadow"};
-    StaticRuntimes.push_back(Runtimes[static_cast<int>(SanArgs.FlexFatTBI)]);
+    // Indexed by FlexFatCheckInteriorFree and FlexFatTBIMode.
+    static constexpr const char *Runtimes[][5] = {
+        {"flexfat_no_interior_free", "flexfat_tbi_last_byte_no_interior_free",
+         "flexfat_tbi_prior_byte_no_interior_free",
+         "flexfat_tbi_no_interior_free",
+         "flexfat_tbi_packed_shadow_no_interior_free"},
+        {"flexfat", "flexfat_tbi_last_byte", "flexfat_tbi_prior_byte",
+         "flexfat_tbi", "flexfat_tbi_packed_shadow"}};
+    StaticRuntimes.push_back(Runtimes[SanArgs.FlexFatCheckInteriorFree]
+                                     [static_cast<int>(SanArgs.FlexFatTBI)]);
   }
   if (SanArgs.needsUbsanLoopDetectRt())
     NonWholeStaticRuntimes.push_back("ubsan_loop_detect");

@@ -69,6 +69,7 @@ INTERCEPTOR(void, free, void *ptr) {
   if (DlsymAlloc::PointerIsMine(ptr))
     return DlsymAlloc::Free(ptr);
   if (__flexfat::IsFlexFatPointer((uptr)ptr)) {
+    __flexfat::CheckInteriorFree((uptr)ptr, "free");
     __flexfat::Deallocate(ptr);
     return;
   }
@@ -101,6 +102,7 @@ INTERCEPTOR(void *, realloc, void *ptr, uptr size) {
     return ManagedOrSystemMalloc(size);
   }
 
+  __flexfat::CheckInteriorFree((uptr)ptr, "realloc");
 #ifdef FLEXFAT_TEMPORAL_TBI
   __flexfat_check_temporal((uptr)ptr, 0, 3);
 #endif

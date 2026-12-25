@@ -61,27 +61,35 @@ if(COMPILER_RT_HAS_FLEXFAT)
     RTSanitizerCommonLibc
     RTSanitizerCommonSymbolizer
     RTSanitizerCommonSymbolizerInternal)
-  add_compiler_rt_runtime(clang_rt.flexfat
-    STATIC
-    ARCHS ${FLEXFAT_SUPPORTED_ARCH}
-    OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
-    DEFS ${FLEXFAT_COMMON_DEFINITIONS}
-    ${FLEXFAT_RUNTIME_ARGS})
-  if("aarch64" IN_LIST FLEXFAT_SUPPORTED_ARCH)
-    # The unsuffixed TBI runtime implements direct shadow storage.
-    set(FLEXFAT_TBI_VARIANTS _last_byte _prior_byte)
-    if(NOT FLEXFAT_SIZES_CFG)
-      list(APPEND FLEXFAT_TBI_VARIANTS _shadow _packed_shadow)
+  # Build every runtime with and without the interior-free check. Custom aligned
+  # allocations can be interior pointers, so custom runtimes never check.
+  foreach(check_suffix "" _no_interior_free)
+    set(defs ${FLEXFAT_COMMON_DEFINITIONS})
+    if(NOT check_suffix AND NOT FLEXFAT_SIZES_CFG)
+      list(APPEND defs FLEXFAT_CHECK_INTERIOR_FREE=1)
     endif()
-    foreach(variant ${FLEXFAT_TBI_VARIANTS})
-      string(TOUPPER "FLEXFAT_TBI${variant}=1" storage)
-      string(REGEX REPLACE "^_shadow$" "" suffix "${variant}")
-      add_compiler_rt_runtime(clang_rt.flexfat_tbi${suffix}
-        STATIC
-        ARCHS aarch64
-        OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
-        DEFS ${FLEXFAT_COMMON_DEFINITIONS} FLEXFAT_TEMPORAL_TBI=1 ${storage}
-        ${FLEXFAT_RUNTIME_ARGS})
-    endforeach()
-  endif()
+    add_compiler_rt_runtime(clang_rt.flexfat${check_suffix}
+      STATIC
+      ARCHS ${FLEXFAT_SUPPORTED_ARCH}
+      OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
+      DEFS ${defs}
+      ${FLEXFAT_RUNTIME_ARGS})
+    if("aarch64" IN_LIST FLEXFAT_SUPPORTED_ARCH)
+      # The unsuffixed TBI runtime implements direct shadow storage.
+      set(FLEXFAT_TBI_VARIANTS _last_byte _prior_byte)
+      if(NOT FLEXFAT_SIZES_CFG)
+        list(APPEND FLEXFAT_TBI_VARIANTS _shadow _packed_shadow)
+      endif()
+      foreach(variant ${FLEXFAT_TBI_VARIANTS})
+        string(TOUPPER "FLEXFAT_TBI${variant}=1" storage)
+        string(REGEX REPLACE "^_shadow$" "" suffix "${variant}")
+        add_compiler_rt_runtime(clang_rt.flexfat_tbi${suffix}${check_suffix}
+          STATIC
+          ARCHS aarch64
+          OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
+          DEFS ${defs} FLEXFAT_TEMPORAL_TBI=1 ${storage}
+          ${FLEXFAT_RUNTIME_ARGS})
+      endforeach()
+    endif()
+  endforeach()
 endif()

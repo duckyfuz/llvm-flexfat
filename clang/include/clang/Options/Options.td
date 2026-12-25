@@ -2546,6 +2546,10 @@ defm sanitize_flexfat_check_whole_access : BoolOption<"f", "sanitize-flexfat-che
   PosFlag<SetTrue, [], [ClangOption, CC1Option], "Enable">,
   NegFlag<SetFalse, [], [ClangOption, CC1Option], "Disable">,
   BothFlags<[], [ClangOption], " FlexFat whole-access spatial checking">>, Group<f_clang_Group>;
+def fsanitize_flexfat_check_interior_free : Flag<["-"], "fsanitize-flexfat-check-interior-free">,
+  Group<f_clang_Group>, HelpText<"Link the FlexFat runtime that reports interior frees (default)">;
+def fno_sanitize_flexfat_check_interior_free : Flag<["-"], "fno-sanitize-flexfat-check-interior-free">,
+  Group<f_clang_Group>, HelpText<"Link the FlexFat runtime without interior-free checks">;
 defm sanitize_memory_use_after_dtor : BoolOption<"f", "sanitize-memory-use-after-dtor",
   CodeGenOpts<"SanitizeMemoryUseAfterDtor">, DefaultFalse,
   PosFlag<SetTrue, [], [ClangOption, CC1Option], "Enable">,

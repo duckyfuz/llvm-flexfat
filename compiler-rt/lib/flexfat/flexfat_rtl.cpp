@@ -337,6 +337,21 @@ static void InitSpatialTables() {
 // Ported LowFat allocation and page-management implementation.
 #include "flexfat_lowfat_allocator.inc"
 
+#ifdef FLEXFAT_CHECK_INTERIOR_FREE
+void CheckInteriorFree(uptr ptr, const char *operation) {
+  // Every POW2 allocation starts its slot, including aligned ones: the slot is
+  // at least as large as the alignment.
+  if (!IsFlexFatPointer(ptr) || Untag(ptr) == GetBase(ptr))
+    return;
+  Printf("FLEXFAT ERROR: interior free\n"
+         "  operation = %s, address = 0x%zx, slot base = 0x%zx\n",
+         operation, ptr, GetBase(ptr));
+  GET_STACK_TRACE_FATAL_HERE;
+  stack.Print();
+  Die();
+}
+#endif
+
 void Deallocate(void *ptr) {
   if (!ptr)
     return;
