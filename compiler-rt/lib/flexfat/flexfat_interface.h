@@ -43,9 +43,6 @@ SANITIZER_INTERFACE_ATTRIBUTE uptr __flexfat_get_offset(uptr ptr);
 
 SANITIZER_INTERFACE_ATTRIBUTE uptr __flexfat_get_usable_size(uptr ptr);
 
-SANITIZER_INTERFACE_ATTRIBUTE void *__flexfat_malloc(uptr size);
-SANITIZER_INTERFACE_ATTRIBUTE void __flexfat_free(void *ptr);
-
 }  // extern "C"
 
 #endif  // FLEXFAT_INTERFACE_H

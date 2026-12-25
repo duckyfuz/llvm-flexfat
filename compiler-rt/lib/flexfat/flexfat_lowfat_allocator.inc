@@ -34,13 +34,6 @@ uptr AllocationClass(uptr size) {
   return SizeClassIndex(size + 1);
 }
 
-static void InitRegionTable() {
-  for (uptr i = 0; i < kNumSizeClasses; ++i) {
-    kRegions[i].size = SizeClassToSize(i);
-    kRegions[i].alignment = kRegions[i].size;
-  }
-}
-
 static bool InitMemoryRegions() {
 #ifdef FLEXFAT_TBI_PRIOR_BYTE
   const uptr page = GetPageSizeCached();

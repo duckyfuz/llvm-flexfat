@@ -10,20 +10,14 @@
 #include "flexfat_allocator.h"
 #include "flexfat_config.h"
 #include "flexfat_interface.h"
-#include "flexfat_stack.h"
 #include "sanitizer_common/sanitizer_allocator.h"
-#include "sanitizer_common/sanitizer_allocator_internal.h"
 #include "sanitizer_common/sanitizer_common.h"
 #include "sanitizer_common/sanitizer_flag_parser.h"
 #include "sanitizer_common/sanitizer_flags.h"
-#include "sanitizer_common/sanitizer_mutex.h"
-#include <stddef.h>
 #include <pthread.h>
-#if SANITIZER_LINUX
 #include "sanitizer_common/sanitizer_libc.h"
 #include "sanitizer_common/sanitizer_posix.h"
 #include <sys/mman.h>
-#endif
 #include "sanitizer_common/sanitizer_atomic.h"
 #ifdef FLEXFAT_TEMPORAL_TBI
 #if !defined(__aarch64__) || !defined(__linux__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__ || __SIZEOF_POINTER__ != 8
@@ -48,8 +42,6 @@ static atomic_uint32_t init_state;
 bool IsReady() {
   return atomic_load(&init_state, memory_order_acquire) == unsigned(InitState::Ready);
 }
-
-RegionInfo kRegions[kNumSizeClasses];
 
 // LowFat allocator state: the first word of a free slot is reserved.
 struct FreeBlock {
@@ -255,7 +247,6 @@ static void InitializeFlags() {
   SetAllocatorMayReturnNull(common_flags()->allocator_may_return_null);
 }
 
-#if SANITIZER_LINUX
 static void NORETURN SizeTableMappingFailed(const char *operation, uptr address,
                                           uptr bytes, uptr result) {
   int error = 0;
@@ -302,7 +293,6 @@ static void InitSizeTableBacking() {
       SizeTableMappingFailed("alias mapping", address, page, alias);
   }
 }
-#endif
 
 static void InitSpatialTables() {
   // Cover all user-address indices, leaving unused ABI slots and gaps unmapped.
@@ -325,12 +315,7 @@ static void InitSpatialTables() {
   // regions overwrite those sentinels with their real class metadata. Anonymous
   // mappings already provide zero magics/masks: do not fault foreign pages just
   // to write zeros. Only pages containing managed recovery entries need backing.
-#if SANITIZER_LINUX
   InitSizeTableBacking();
-#else
-  for (uptr i = 0; i < kTableEntries; ++i)
-    sizes[i] = ~(u64)0;
-#endif
 
   for (uptr i = 0; i < kNumSizeClasses; ++i) {
     uptr table_index = kManagedTableBegin + i;
@@ -343,12 +328,10 @@ static void InitSpatialTables() {
     masks[table_index] = ~(size - 1);
 #endif
   }
-#if SANITIZER_LINUX
   const uptr bytes = RoundUpTo(kTableEntries * sizeof(u64), GetPageSizeCached());
   const uptr result = internal_mprotect(sizes, bytes, PROT_READ);
   if (result != 0)
     SizeTableMappingFailed("protection", kTablesBase, bytes, result);
-#endif
 }
 
 // Ported LowFat allocation and page-management implementation.
@@ -374,26 +357,14 @@ void Deallocate(void *ptr) {
   {
     RegionLock lock(region_allocators[region]);
 #ifdef FLEXFAT_TEMPORAL_TBI
-#if defined(FLEXFAT_TBI_LAST_BYTE) || defined(FLEXFAT_TBI_PRIOR_BYTE)
-    state.base = slot_base;
-    uptr slot_size = SizeClassToSize(region);
-    uptr region_start = GetRegionStart(region);
-    uptr min_base = region_start;
 #ifdef FLEXFAT_TBI_PRIOR_BYTE
-    min_base += slot_size;
+    // Slot zero's prior byte lies outside the region, so the allocator never
+    // hands that slot out. Reject forged frees of it.
+    if (slot_base < GetRegionStart(region) + SizeClassToSize(region))
+      state.base = slot_base;
+    else
 #endif
-    if (slot_base >= min_base &&
-        slot_base <= region_start + kRegionSize - slot_size) {
-#ifdef FLEXFAT_TBI_PRIOR_BYTE
-      state.entry = reinterpret_cast<u8 *>(slot_base - 1);
-#else
-      state.entry = reinterpret_cast<u8 *>(slot_base + slot_size - 1);
-#endif
-      state.generation = *state.entry;
-    }
-#else
-    state = LoadTemporalState((uptr)ptr);
-#endif
+      state = LoadTemporalState((uptr)ptr);
     valid = state.Matches((uptr)ptr);
 #endif
     if (valid) {
@@ -431,8 +402,6 @@ void __flexfat_init() {
 #endif
 
   __flexfat::InitSpatialTables();
-
-  __flexfat::InitRegionTable();
 
   if (!__flexfat::InitMemoryRegions()) {
     Printf("FLEXFAT initialization failed: fixed spatial regions\n");
@@ -493,12 +462,6 @@ uptr __flexfat_get_usable_size(uptr ptr) {
   return __flexfat::UsableClassSize(size) - (__flexfat::Untag(ptr) - base);
 }
 
-SANITIZER_INTERFACE_ATTRIBUTE
-void *__flexfat_malloc(uptr size) { return __flexfat::Allocate(size); }
-
-SANITIZER_INTERFACE_ATTRIBUTE
-void __flexfat_free(void *ptr) { __flexfat::Deallocate(ptr); }
-
 #ifdef FLEXFAT_TEMPORAL_TBI
 #ifdef FLEXFAT_TBI_PRIOR_BYTE
 #ifdef FLEXFAT_CUSTOM_CONFIG
@@ -539,11 +502,10 @@ void __flexfat_check_temporal(uptr ptr, uptr size, int operation) {
 } // extern "C"
 
 #if SANITIZER_CAN_USE_PREINIT_ARRAY
-// ELF platforms: use .preinit_array for earliest possible initialization
+// Use .preinit_array for earliest possible initialization
 __attribute__((section(".preinit_array"), used)) static auto preinit =
     __flexfat_init;
 #else
-// macOS/other platforms: use constructor attribute
 __attribute__((constructor)) static void flexfat_constructor() {
   __flexfat_init();
 }

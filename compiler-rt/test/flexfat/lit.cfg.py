@@ -1,64 +1,39 @@
-import lit.formats
 import os
 import shlex
 
-config.name = "FlexFatSanitizer" + getattr(config, "name_suffix", "")
+tbi = config.flexfat_tbi
 
+config.name = "FlexFatSanitizer" + config.name_suffix
 config.test_source_root = os.path.dirname(__file__)
-config.suffixes = [".c", ".cpp"]
+config.suffixes = [".cpp"]
+config.unsupported = config.target_os != "Linux"
+config.environment["FLEXFAT_OPTIONS"] = "symbolize=0"
 
-if not hasattr(config, "test_format"):
-    config.test_format = lit.formats.ShTest(execute_external=True)
-
-
-def _find_clang():
-    clang = getattr(config, "clang", None)
-    if clang:
-        return clang
-    tools_dir = getattr(config, "llvm_tools_dir", None)
-    if tools_dir:
-        candidate = os.path.join(tools_dir, "clang++")
-        if os.path.isfile(candidate):
-            return candidate
-    return "clang++"
+if tbi != "off":
+    config.available_features.update(["tbi", "tbi-" + tbi])
+if config.flexfat_custom_config:
+    config.available_features.add("custom-sizes")
 
 
-clang = _find_clang()
-config.substitutions.append(("%clang ", " " + clang + " "))
+def add_compiler(name, flags):
+    command = [config.clang.strip(), "--driver-mode=g++"] + flags
+    config.substitutions.append((name + " ", " " + shlex.join(command) + " "))
 
 
-def build_invocation(flags):
-    return " " + " ".join([clang] + flags) + " "
+add_compiler("%clangxx", [])
+add_compiler(
+    "%clangxx_flexfat", ["-fsanitize=flexfat", "-fsanitize-flexfat-tbi=" + tbi]
+)
 
+config_flags = ["-I" + os.path.join(config.compiler_rt_src_root, "lib")]
+if tbi != "off":
+    config_flags.append("-DFLEXFAT_TEMPORAL_TBI")
+if config.flexfat_custom_config:
+    generated = os.path.join(config.compiler_rt_obj_root, "lib", "flexfat")
+    config_flags += ["-DFLEXFAT_CUSTOM_CONFIG", "-I" + generated]
+config.substitutions.append(("%flexfat_config_flags", shlex.join(config_flags)))
 
-flexfat_base = ["-fsanitize=flexfat"]
-
-config.substitutions.append(("%clangxx_flexfat ", build_invocation(flexfat_base)))
-
-if getattr(config, "target_os", "Unknown") not in ["Darwin", "Linux"]:
-    if hasattr(config, "target_os"):
-        config.unsupported = True
-
-if getattr(config, "flexfat_custom_config", False):
-    config.available_features.add("flexfat-custom-config")
-
-config.substitutions.append(
-    ("%clangxx_flexfat_tbi ", build_invocation(flexfat_base + ["-fsanitize-flexfat-tbi=last-byte"])))
-if (getattr(config, "target_arch", "") == "aarch64" and
-        getattr(config, "target_os", "") == "Linux"):
-    config.available_features.add("flexfat-tbi")
-
-# Uninstrumented runtime checks need the same geometry as the tested runtime.
-if "flexfat-tbi" in config.available_features:
-    runtime_build = os.path.join(config.compiler_rt_obj_root, "lib", "flexfat")
-    config_flags = [
-        "-DFLEXFAT_TEMPORAL_TBI",
-        "-I" + os.path.join(config.compiler_rt_src_root, "lib"),
-    ]
-    if getattr(config, "flexfat_custom_config", False):
-        config_flags += ["-DFLEXFAT_CUSTOM_CONFIG", "-I" + runtime_build]
-    config.substitutions.append(
-        ("%flexfat_config_flags", " ".join(shlex.quote(flag) for flag in config_flags)))
-    config.substitutions.append(
-        ("%flexfat_tbi_runtime", shlex.quote(os.path.join(
-            config.compiler_rt_libdir, "libclang_rt.flexfat_tbi_last_byte.a"))))
+# The shadow runtime has no mode suffix.
+suffix = {"off": "", "shadow": "_tbi"}.get(tbi, "_tbi_" + tbi.replace("-", "_"))
+runtime = os.path.join(config.compiler_rt_libdir, f"libclang_rt.flexfat{suffix}.a")
+config.substitutions.append(("%flexfat_runtime", shlex.quote(runtime)))

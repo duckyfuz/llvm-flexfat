@@ -1670,9 +1670,6 @@ void DarwinClang::AddLinkRuntimeLibArgs(const ArgList &Args,
       AddLinkRuntimeLib(Args, CmdArgs, "stats_client", RLO_AlwaysLink);
       AddLinkSanitizerLibArgs(Args, CmdArgs, "stats");
     }
-    if (Sanitize.needsFlexFatRt()) {
-      AddLinkSanitizerLibArgs(Args, CmdArgs, "flexfat");
-    }
   }
 
   if (Sanitize.needsMemProfRt())
@@ -3919,9 +3916,6 @@ SanitizerMask Darwin::getSupportedSanitizers() const {
 
   if (IsX86_64)
     Res |= SanitizerKind::NumericalStability;
-
-  if (IsX86_64 || IsAArch64)
-    Res |= SanitizerKind::FlexFat;
 
   return Res;
 }

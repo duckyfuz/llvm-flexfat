@@ -676,7 +676,9 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
                          SanitizerKind::Memory),
       std::make_pair(SanitizerKind::FlexFat,
                      SanitizerKind::Address | SanitizerKind::HWAddress |
-                         SanitizerKind::Memory)};
+                         SanitizerKind::Leak | SanitizerKind::Memory |
+                         SanitizerKind::Scudo | SanitizerKind::Thread |
+                         SanitizerKind::Type)};
 
   // Enable toolchain specific default sanitizers if not explicitly disabled.
   SanitizerMask Default = TC.getDefaultSanitizers() & ~AllRemove;
@@ -704,21 +706,12 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
     for (const Arg *A : Args.filtered(
              options::OPT_sanitize_flexfat_tbi_EQ,
              options::OPT_fsanitize_flexfat_check_whole_access,
-             options::OPT_fno_sanitize_flexfat_check_whole_access,
-             options::OPT_fsanitize_flexfat_share_contained_geometry,
-             options::OPT_fno_sanitize_flexfat_share_contained_geometry)) {
+             options::OPT_fno_sanitize_flexfat_check_whole_access)) {
       if (!(Kinds & SanitizerKind::FlexFat))
         D.Diag(diag::err_drv_argument_only_allowed_with)
             << A->getAsString(Args) << "-fsanitize=flexfat";
     }
-    if (const Arg *A = Args.getLastArg(
-            options::OPT_fsanitize_flexfat_share_contained_geometry,
-            options::OPT_fno_sanitize_flexfat_share_contained_geometry)) {
-      if (!needsFlexFatTBIRt())
-        D.Diag(diag::err_drv_argument_only_allowed_with)
-            << A->getAsString(Args) << "-fsanitize-flexfat-tbi=<active mode>";
-    }
-    if (needsFlexFatTBIRt() &&
+    if (FlexFatTBI != llvm::FlexFatTBIMode::Off &&
         (Triple.getArch() != llvm::Triple::aarch64 || !Triple.isOSLinux() ||
          Triple.getEnvironment() == llvm::Triple::GNUILP32 ||
          Args.getLastArgValue(options::OPT_mabi_EQ) == "ilp32"))
@@ -1354,13 +1347,10 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
 
   if (const Arg *A = Args.getLastArg(options::OPT_sanitize_flexfat_tbi_EQ))
     A->render(Args, CmdArgs);
-  for (auto [Enable, Disable] :
-       {std::pair{options::OPT_fsanitize_flexfat_check_whole_access,
-                  options::OPT_fno_sanitize_flexfat_check_whole_access},
-        std::pair{options::OPT_fsanitize_flexfat_share_contained_geometry,
-                  options::OPT_fno_sanitize_flexfat_share_contained_geometry}})
-    if (const Arg *A = Args.getLastArg(Enable, Disable))
-      A->render(Args, CmdArgs);
+  if (const Arg *A = Args.getLastArg(
+          options::OPT_fsanitize_flexfat_check_whole_access,
+          options::OPT_fno_sanitize_flexfat_check_whole_access))
+    A->render(Args, CmdArgs);
 
   // Translate available CoverageFeatures to corresponding clang-cc1 flags.
   // Do it even if Sanitizers.empty() since some forms of coverage don't require

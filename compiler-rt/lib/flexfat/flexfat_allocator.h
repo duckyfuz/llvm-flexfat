@@ -14,7 +14,15 @@
 #ifndef LF_ALLOCATOR_H
 #define LF_ALLOCATOR_H
 
+#include "sanitizer_common/sanitizer_flags.h"
 #include "sanitizer_common/sanitizer_internal_defs.h"
+#include "sanitizer_common/sanitizer_stacktrace.h"
+
+// Capture the current call stack for a fatal report as `stack`.
+#define GET_STACK_TRACE_FATAL_HERE                                             \
+  UNINITIALIZED __sanitizer::BufferedStackTrace stack;                         \
+  stack.Unwind(__sanitizer::StackTrace::GetCurrentPc(), GET_CURRENT_FRAME(),   \
+               nullptr, common_flags()->fast_unwind_on_fatal)
 
 namespace __flexfat {
 

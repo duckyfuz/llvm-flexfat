@@ -124,18 +124,6 @@ public:
   }
   bool needsRtsanRt() const { return Sanitizers.has(SanitizerKind::Realtime); }
   llvm::FlexFatTBIMode FlexFatTBI = llvm::FlexFatTBIMode::Off;
-  bool needsFlexFatTBILastByteRt() const {
-    return FlexFatTBI == llvm::FlexFatTBIMode::LastByte;
-  }
-  bool needsFlexFatTBIPriorByteRt() const {
-    return FlexFatTBI == llvm::FlexFatTBIMode::PriorByte;
-  }
-  bool needsFlexFatTBIPackedShadowRt() const {
-    return FlexFatTBI == llvm::FlexFatTBIMode::PackedShadow;
-  }
-  bool needsFlexFatTBIRt() const {
-    return FlexFatTBI != llvm::FlexFatTBIMode::Off;
-  }
   bool needsFlexFatRt() const { return Sanitizers.has(SanitizerKind::FlexFat); }
 
   bool hasMemTag() const {

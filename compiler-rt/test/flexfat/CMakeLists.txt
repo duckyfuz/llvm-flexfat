@@ -4,33 +4,35 @@ set(FLEXFAT_TESTSUITES)
 set(FLEXFAT_TEST_DEPS ${SANITIZER_COMMON_LIT_TEST_DEPS})
 list(APPEND FLEXFAT_TEST_DEPS flexfat)
 
-set(FLEXFAT_TEST_ARCH ${FLEXFAT_SUPPORTED_ARCH})
-if(APPLE)
-  darwin_filter_host_archs(FLEXFAT_SUPPORTED_ARCH FLEXFAT_TEST_ARCH)
+if(FLEXFAT_SIZES_CFG)
+  set(FLEXFAT_CUSTOM_CONFIG_ENABLED "True")
+else()
+  set(FLEXFAT_CUSTOM_CONFIG_ENABLED "False")
 endif()
 
-foreach(arch ${FLEXFAT_TEST_ARCH})
+foreach(arch ${FLEXFAT_SUPPORTED_ARCH})
   set(FLEXFAT_TEST_TARGET_ARCH ${arch})
-  # Use COMPILER_RT_TEST_COMPILER directly — get_test_cc_for_arch only populates
-  # the CC output when cross-compiling; on Darwin native builds it returns empty.
+  # get_test_cc_for_arch does not set the compiler on x86-64.
   set(FLEXFAT_TEST_TARGET_CC ${COMPILER_RT_TEST_COMPILER})
   get_test_cc_for_arch(${arch} _unused FLEXFAT_TEST_TARGET_CFLAGS)
-  string(TOLOWER "-${arch}-${OS_NAME}" FLEXFAT_TEST_CONFIG_SUFFIX)
-  string(TOUPPER ${arch} ARCH_UPPER_CASE)
-  set(CONFIG_NAME ${ARCH_UPPER_CASE}${OS_NAME}Config)
 
-  if(FLEXFAT_SIZES_CFG)
-    set(FLEXFAT_CUSTOM_CONFIG_ENABLED "True")
-  else()
-    set(FLEXFAT_CUSTOM_CONFIG_ENABLED "False")
+  set(tbi_modes off)
+  if(arch STREQUAL "aarch64")
+    list(APPEND tbi_modes last-byte prior-byte)
+    if(NOT FLEXFAT_SIZES_CFG)
+      list(APPEND tbi_modes shadow packed-shadow)
+    endif()
   endif()
 
-  configure_lit_site_cfg(
-    ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
-    ${CMAKE_CURRENT_BINARY_DIR}/${CONFIG_NAME}/lit.site.cfg.py
-    MAIN_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py"
-  )
-  list(APPEND FLEXFAT_TESTSUITES ${CMAKE_CURRENT_BINARY_DIR}/${CONFIG_NAME})
+  foreach(FLEXFAT_TEST_TBI ${tbi_modes})
+    set(site_dir ${CMAKE_CURRENT_BINARY_DIR}/${arch}-tbi-${FLEXFAT_TEST_TBI})
+    configure_lit_site_cfg(
+      ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
+      ${site_dir}/lit.site.cfg.py
+      MAIN_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py"
+    )
+    list(APPEND FLEXFAT_TESTSUITES ${site_dir})
+  endforeach()
 endforeach()
 
 add_lit_testsuite(check-flexfat "Running FlexFat Sanitizer tests"

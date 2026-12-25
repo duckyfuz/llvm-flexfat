@@ -17,16 +17,14 @@ class Module;
 struct FlexFatSanitizerOptions {
   FlexFatTBIMode TBI = FlexFatTBIMode::Off;
   bool CheckWholeAccess = false;
-  bool ShareContainedGeometry = true;
 
   bool hasTBI() const { return TBI != FlexFatTBIMode::Off; }
 
-  bool InternalSkipOptimizations_ = false;
   bool InternalModuleSetupOnly_ = false;
 };
 
 /// Emit FlexFat checks. Clang schedules this at OptimizerLastEP and follows
-/// it with EarlyCSE, InstCombine, and SimplifyCFG when optimization is enabled.
+/// it with the default pipeline when optimization is enabled.
 class FlexFatSanitizerPass : public PassInfoMixin<FlexFatSanitizerPass> {
 public:
   LLVM_ABI

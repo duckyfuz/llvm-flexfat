@@ -10,14 +10,14 @@
 #include "llvm/Transforms/Instrumentation/FlexFatSanitizer.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
-#include "llvm/ADT/Statistic.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/MemoryBuiltins.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/VectorUtils.h"
 #include "llvm/IR/DataLayout.h"
-#include "llvm/IR/Dominators.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
@@ -39,13 +39,6 @@ using namespace llvm;
 
 #define DEBUG_TYPE "flexfat"
 
-STATISTIC(NumInstrumentedLoads, "Number of loads instrumented");
-STATISTIC(NumInstrumentedStores, "Number of stores instrumented");
-STATISTIC(NumInstrumentedAtomics, "Number of atomic operations instrumented");
-STATISTIC(NumInstrumentedMemIntrinsics,
-          "Number of mem intrinsics instrumented");
-STATISTIC(NumInstrumentedEscapes, "Number of pointer escapes instrumented");
-
 namespace {
 
 static bool shouldInstrumentFunction(const Function &F) {
@@ -65,25 +58,14 @@ static bool invalidateTemporalAttributes(Callable &C) {
   return Before != C.getAttributes();
 }
 
-enum class CheckKind {
-  Read,
-  Write,
-  MemIntrinsicRead,
-  MemIntrinsicWrite,
-  CallEscape,
-  Deallocation,
-  ReturnEscape,
-  StoreEscape,
-  IntegerEscape,
-  AggregateEscape,
-};
+enum class CheckKind { Read, Write, Escape, StoreEscape };
 
 enum class BaseKind {
   /// The companion base is an allocation result propagated through SSA.
   StaticKnown,
   /// The companion base must be recovered from the input pointer at run time.
   Dynamic,
-  /// Stack, global, null, and otherwise statically non-FlexFat pointers.
+  /// Stack, constant, and otherwise statically non-FlexFat pointers.
   NonFlexFat,
 };
 
@@ -96,11 +78,14 @@ struct BoundsRecord {
   std::optional<uint64_t> StaticUpperBound;
 };
 
-struct AccessRecord {
+/// A pointer operand to check: a scalar access has AccessTy, a memory range has
+/// Length, and an escape has neither.
+struct CheckedOperand {
   Instruction *Inst;
   Value *Pointer;
-  Value *Length;
-  bool Write;
+  CheckKind Kind;
+  Type *AccessTy = nullptr;
+  Value *Length = nullptr;
 };
 
 // Immutable address geometry only. A generation observation must never be
@@ -108,7 +93,8 @@ struct AccessRecord {
 struct GeometryRecord {
   Value *Tagged = nullptr;
   Value *Raw = nullptr;
-  Value *Index = nullptr;
+  Value *Index = nullptr; // Table modes only.
+  Value *Shift = nullptr; // log2(Size) for POW2 TBI, zero for foreign pointers.
   Value *Size = nullptr;
   Value *Base = nullptr;
   Value *Managed = nullptr;
@@ -117,18 +103,66 @@ struct GeometryRecord {
   Instruction *PrepareBefore = nullptr;
 };
 
-struct SelectProvenance {
-  Value *Root = nullptr;
-  BaseKind Kind = BaseKind::Dynamic;
-  std::optional<uint64_t> StaticUpperBound;
-};
+/// Whether any value that Ptr is derived from satisfies Pred. Looks through
+/// casts, GEPs, selects, PHIs and optionally freezes.
+static bool anyPointerSource(Value *Ptr, function_ref<bool(Value *)> Pred,
+                             bool ThroughFreeze = true) {
+  SmallVector<Value *, 16> Worklist{Ptr};
+  SmallPtrSet<Value *, 16> Seen;
+  while (!Worklist.empty()) {
+    Value *V = Worklist.pop_back_val();
+    if (!Seen.insert(V).second)
+      continue;
+    if (auto *Select = dyn_cast<SelectInst>(V))
+      Worklist.append({Select->getTrueValue(), Select->getFalseValue()});
+    else if (auto *Phi = dyn_cast<PHINode>(V))
+      append_range(Worklist, Phi->incoming_values());
+    else if (isa<GEPOperator, BitCastOperator, AddrSpaceCastOperator>(V) ||
+             (ThroughFreeze && isa<FreezeInst>(V)))
+      Worklist.push_back(cast<User>(V)->getOperand(0));
+    else if (Pred(V))
+      return true;
+  }
+  return false;
+}
+
+static bool isDefinitelyNonFlexFat(Value *Ptr) {
+  return !anyPointerSource(Ptr, [](Value *V) {
+    return !isa<AllocaInst, Constant>(V);
+  });
+}
+
+enum class AllocationKind { None, Direct, Interior };
+
+/// Classify Ptr as an allocation result. Aligned allocations may return an
+/// interior pointer, so only the other families return the slot base itself.
+static AllocationKind getAllocationKind(Value *Ptr) {
+  auto *CB = dyn_cast<CallBase>(Ptr);
+  auto *F = CB ? dyn_cast<Function>(CB->getCalledOperand()->stripPointerCasts())
+               : nullptr;
+  if (!F)
+    return AllocationKind::None;
+  return StringSwitch<AllocationKind>(F->getName())
+      .Cases({"malloc", "calloc", "realloc", "strdup", "strndup", "_Znwm",
+              "_Znam", "_ZnwmRKSt9nothrow_t", "_ZnamRKSt9nothrow_t", "_Znwj",
+              "_Znaj", "_ZnwjRKSt9nothrow_t", "_ZnajRKSt9nothrow_t"},
+             AllocationKind::Direct)
+      .Cases({"aligned_alloc", "valloc", "memalign", "pvalloc",
+              "_ZnwmSt11align_val_t", "_ZnamSt11align_val_t",
+              "_ZnwmSt11align_val_tRKSt9nothrow_t",
+              "_ZnamSt11align_val_tRKSt9nothrow_t", "_ZnwjSt11align_val_t",
+              "_ZnajSt11align_val_t", "_ZnwjSt11align_val_tRKSt9nothrow_t",
+              "_ZnajSt11align_val_tRKSt9nothrow_t"},
+             AllocationKind::Interior)
+      .Default(AllocationKind::None);
+}
 
 class FlexFatSanitizer {
 public:
   FlexFatSanitizer(Module &M, const FlexFatSanitizerOptions &Options)
       : M(M), Options(Options), DL(M.getDataLayout()),
         TLII(M.getTargetTriple()), TLI(TLII),
-        IntptrTy(DL.getIntPtrType(M.getContext())), TablesBase(kTablesBase) {
+        IntptrTy(DL.getIntPtrType(M.getContext())) {
     if (Options.hasTBI() &&
         (M.getTargetTriple().getArch() != Triple::aarch64 ||
          !M.getTargetTriple().isOSLinux() ||
@@ -146,37 +180,33 @@ private:
   TargetLibraryInfoImpl TLII;
   TargetLibraryInfo TLI;
   Type *IntptrTy;
-  const uint64_t TablesBase;
   bool usesInSlotTags() const {
-    return Options.hasTBI() && (Options.TBI == FlexFatTBIMode::LastByte ||
-                                Options.TBI == FlexFatTBIMode::PriorByte);
+    return Options.TBI == FlexFatTBIMode::LastByte ||
+           Options.TBI == FlexFatTBIMode::PriorByte;
   }
   DenseMap<Value *, BoundsRecord> Bounds;
   DenseMap<Value *, Value *> RecoveredBases;
   DenseMap<Value *, Value *> RecoveredBaseOrigins;
-  DenseMap<Value *, Value *> SafeTableIndices;
   DenseMap<Value *, GeometryRecord> Geometries;
   DenseMap<Value *, Value *> BaseSizes;
   DenseMap<Instruction *, Value *> AccessLengths;
-  DenseMap<std::pair<Instruction *, Value *>, GeometryRecord> AccessGeometry;
   DenseMap<std::pair<Instruction *, Value *>, GeometryRecord> SpatialGeometry;
-  void prepareContainedGeometry(ArrayRef<AccessRecord> Accesses,
-                                DominatorTree &DT);
-  Value *getContainedAllocationRoot(const AccessRecord &Access);
   GeometryRecord &getGeometry(IRBuilder<> &B, Value *Ptr);
-  GeometryRecord emitGeometry(IRBuilder<> &B, Value *Ptr, bool Temporal = true);
+  GeometryRecord emitGeometry(IRBuilder<> &B, Value *Ptr);
   void materializeTemporalGeometry(IRBuilder<> &B, GeometryRecord &G);
   GeometryRecord &getTemporalGeometry(Value *Ptr);
-  unsigned BoundsIRGeneration = 0;
+  // Set when bounds recovery or escape sanitization adds helper instructions,
+  // even if no check follows.
+  bool AddedHelperIR = false;
 
   FunctionCallee ReportOobFn = nullptr;
 
   FunctionCallee getReportOobFn();
 
   bool instrumentFunction(Function &F);
-  void discoverAccesses(Instruction *I,
-                        SmallVectorImpl<AccessRecord> &Accesses);
-  bool instrumentTemporal(const AccessRecord &Access);
+  void collectOperands(Instruction *I,
+                       SmallVectorImpl<CheckedOperand> &Operands);
+  bool instrumentTemporal(const CheckedOperand &Access);
   Value *rawPointer(IRBuilder<> &IRB, Value *Ptr, const Twine &Name = "") {
     if (auto It = Geometries.find(Ptr);
         It != Geometries.end() && It->second.Raw)
@@ -188,37 +218,34 @@ private:
                      "flexfat.raw")
                : Int;
   }
-  bool instrumentMemoryAccess(Instruction *I, Value *Ptr, Type *AccessTy);
-  bool instrumentMemoryRange(Instruction *I, Value *Ptr, Value *Size,
-                             CheckKind Kind);
+  bool instrumentMemoryAccess(Instruction *I, Value *Ptr, Type *AccessTy,
+                              CheckKind Kind);
   bool instrumentPointerEscape(Instruction *I, Value *Ptr, CheckKind Kind);
   // Check-only pointer and path predicate. Never change the program's store.
   DenseMap<Value *, std::pair<Value *, Value *>> StoreEscapeOperands;
   DenseMap<Value *, Value *> StoreEscapeBoundsSources;
-  bool EscapeIRModified = false;
   std::pair<Value *, Value *> getStoreEscapeOperands(Value *Ptr);
   bool instrumentPointerCheck(Instruction *I, Value *Ptr,
                               uint64_t FixedAccessSize, Value *DynAccessSize,
                               CheckKind Kind);
-  void prepareBounds(Instruction *I);
   BoundsRecord getBounds(Value *Ptr);
-  SelectProvenance analyzeSelectOperand(Value *Ptr);
+  /// Bounds of a select operand without emitting IR. CompanionBase is the
+  /// unrecovered root.
+  BoundsRecord analyzeSelectOperand(Value *Ptr);
+  void advanceStaticBound(std::optional<uint64_t> &Bound, GEPOperator *GEP);
+  Value *castBase(Value *Base, Type *Ty, Instruction *Def);
   std::optional<uint64_t> getAllocationUpperBound(Value *Ptr);
   Value *getRecoveredBase(Value *CompanionBase);
   Value *getSafeTableIndex(IRBuilder<> &IRB, Value *PtrInt);
-  Value *getMemoizedTableIndex(Value *CompanionBase) const;
-  bool isAllocationResult(Value *Ptr) const;
-  bool isDirectAllocationBase(Value *Ptr) const;
-  bool isDefinitelyNonFlexFat(Value *Ptr, SmallPtrSetImpl<Value *> &Seen) const;
+  Value *getBaseSize(IRBuilder<> &B, Value *Base, Value *BaseInt);
   bool doesIntEscape(Value *V, SmallPtrSetImpl<Value *> &Seen) const;
-  std::optional<unsigned> getConsumedOperandIndex(const CallBase &CB) const;
-  static bool isEscapeCheck(CheckKind Kind);
-  static bool isWriteCheck(CheckKind Kind);
+  static bool isEscapeCheck(CheckKind Kind) {
+    return Kind == CheckKind::Escape || Kind == CheckKind::StoreEscape;
+  }
   bool shouldSkipInstruction(const Instruction *I) const;
   void markInstrumented(Instruction *I);
   void markNoSanitize(Instruction *I);
-  MDNode *getInstrumentedMetadata();
-  MDNode *getNoSanitizeMetadata();
+  MDNode *emptyMetadata() { return MDNode::get(M.getContext(), {}); }
 
   void emitOobCheck(IRBuilder<> &IRB, Value *PtrInt, Value *Base,
                     Value *AllocSize, uint64_t FixedAccessSize,
@@ -244,7 +271,7 @@ private:
     Value *GEP = IRB.CreateInBoundsGEP(ElemTy, BasePtr, {Idx64});
     auto *Load = IRB.CreateLoad(ElemTy, GEP);
     if (Options.hasTBI())
-      Load->setMetadata(LLVMContext::MD_invariant_load, MDNode::get(Ctx, {}));
+      Load->setMetadata(LLVMContext::MD_invariant_load, emptyMetadata());
     return Load;
   }
 
@@ -260,18 +287,16 @@ private:
 #endif
   static constexpr uint64_t UserAddressLimit = FLEXFAT_USER_ADDRESS_LIMIT;
   static constexpr uint64_t ManagedTableBegin = RegionBase >> RegionSizeLog;
-
-  MDNode *InstrumentedMD = nullptr;
-  MDNode *NoSanitizeMD = nullptr;
 };
 
 FunctionCallee FlexFatSanitizer::getReportOobFn() {
   if (!ReportOobFn) {
     Type *VoidTy = Type::getVoidTy(M.getContext());
-    Type *I8Ty = Type::getInt8Ty(M.getContext());
+    Type *I32Ty = Type::getInt32Ty(M.getContext());
     ReportOobFn = M.getOrInsertFunction(
         "__flexfat_report_oob",
-        FunctionType::get(VoidTy, {IntptrTy, IntptrTy, IntptrTy, I8Ty}, false));
+        FunctionType::get(VoidTy, {IntptrTy, IntptrTy, IntptrTy, I32Ty},
+                          false));
     if (auto *F = dyn_cast<Function>(ReportOobFn.getCallee())) {
       F->addFnAttr(Attribute::NoReturn);
       // inaccessibleMemOnly: prevents the branch from being eliminated
@@ -290,7 +315,7 @@ FlexFatSanitizer::emitDynamicSlotMagic(IRBuilder<> &IRB, Value *PtrInt,
   Type *I64Ty = Type::getInt64Ty(Ctx);
   Type *I128Ty = Type::getInt128Ty(Ctx);
 
-  Value *AllocSize64 = loadFromFixedTable(IRB, TablesBase + 0 * kTablesOffset,
+  Value *AllocSize64 = loadFromFixedTable(IRB, kTablesBase,
                                           I64Ty, RegionIndex);
 
   Value *AllocSize = IRB.CreateZExtOrTrunc(AllocSize64, IntptrTy);
@@ -298,7 +323,7 @@ FlexFatSanitizer::emitDynamicSlotMagic(IRBuilder<> &IRB, Value *PtrInt,
   // In custom-config mode we deliberately use the reciprocal-multiply path
   // for every class, including power-of-two sizes, so runtime and
   // instrumentation recover bases the same way.
-  Value *Magic64 = loadFromFixedTable(IRB, TablesBase + 1 * kTablesOffset,
+  Value *Magic64 = loadFromFixedTable(IRB, kTablesBase + kTablesOffset,
                                       I64Ty, RegionIndex);
 
   Value *Ptr128 = IRB.CreateZExt(PtrInt, I128Ty);
@@ -329,18 +354,21 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
   Value *AccessBound = !isEscapeCheck(Kind)
                            ? IRB.CreateSub(AllocSize, IRB.getInt64(1))
                            : AllocSize;
+  Value *Diff = IRB.CreateSub(PtrInt, Base);
   Value *IsOOB = nullptr;
   if (!FixedAccessSize && !DynAccessSize) {
     // The allocator reserves a trailing byte, so legal requested-object
     // one-past pointers remain strictly inside the slot. Reject slot-boundary
     // escapes before storing/reloading them can recover a neighbouring base.
-    Value *Diff = IRB.CreateSub(PtrInt, Base);
     IsOOB = IRB.CreateICmpUGE(Diff, AccessBound);
+    // Without TBI, the address -1 equals the unlimited size of foreign memory.
+    if (isEscapeCheck(Kind) && !Options.hasTBI())
+      IsOOB = IRB.CreateAnd(
+          IsOOB, IRB.CreateICmpNE(AllocSize, IRB.getInt64(-1)));
   } else {
     Value *AccessSize = DynAccessSize;
     if (!AccessSize)
       AccessSize = ConstantInt::get(IntptrTy, FixedAccessSize);
-    Value *Diff = IRB.CreateSub(PtrInt, Base);
     Value *TooWide = IRB.CreateICmpUGT(AccessSize, AccessBound);
     Value *Limit = IRB.CreateSub(AccessBound, AccessSize);
     Value *PastEnd = IRB.CreateICmpUGT(Diff, Limit);
@@ -352,8 +380,7 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
   markNoSanitize(OobTerm);
   IRBuilder<> OobIRB(OobTerm);
   OobIRB.SetNoSanitizeMetadata();
-  Type *I8Ty = Type::getInt8Ty(M.getContext());
-  Value *IsWriteVal = ConstantInt::get(I8Ty, isWriteCheck(Kind) ? 1 : 0);
+  Value *IsWriteVal = OobIRB.getInt32(Kind == CheckKind::Write);
   OobIRB.CreateCall(getReportOobFn(), {PtrInt, Base, AccessBound, IsWriteVal});
 }
 
@@ -363,90 +390,11 @@ bool FlexFatSanitizer::shouldSkipInstruction(const Instruction *I) const {
 }
 
 void FlexFatSanitizer::markInstrumented(Instruction *I) {
-  I->setMetadata("flexfat.instrumented", getInstrumentedMetadata());
+  I->setMetadata("flexfat.instrumented", emptyMetadata());
 }
 
 void FlexFatSanitizer::markNoSanitize(Instruction *I) {
-  I->setMetadata(LLVMContext::MD_nosanitize, getNoSanitizeMetadata());
-}
-
-MDNode *FlexFatSanitizer::getInstrumentedMetadata() {
-  if (!InstrumentedMD)
-    InstrumentedMD = MDNode::get(M.getContext(), {});
-  return InstrumentedMD;
-}
-
-MDNode *FlexFatSanitizer::getNoSanitizeMetadata() {
-  if (!NoSanitizeMD)
-    NoSanitizeMD = MDNode::get(M.getContext(), {});
-  return NoSanitizeMD;
-}
-
-bool FlexFatSanitizer::isAllocationResult(Value *Ptr) const {
-  auto *CB = dyn_cast<CallBase>(Ptr);
-  if (!CB)
-    return false;
-  const Value *Callee = CB->getCalledOperand()->stripPointerCasts();
-  const auto *F = dyn_cast<Function>(Callee);
-  if (!F)
-    return false;
-  StringRef Name = F->getName();
-  return Name == "malloc" || Name == "calloc" || Name == "realloc" ||
-         Name == "aligned_alloc" || Name == "valloc" || Name == "memalign" ||
-         Name == "pvalloc" || Name == "strdup" || Name == "strndup" ||
-         Name == "_Znwm" || Name == "_Znam" || Name == "_ZnwmRKSt9nothrow_t" ||
-         Name == "_ZnamRKSt9nothrow_t" || Name == "_Znwj" || Name == "_Znaj" ||
-         Name == "_ZnwjRKSt9nothrow_t" || Name == "_ZnajRKSt9nothrow_t" ||
-         Name == "_ZnwmSt11align_val_t" || Name == "_ZnamSt11align_val_t" ||
-         Name == "_ZnwmSt11align_val_tRKSt9nothrow_t" ||
-         Name == "_ZnamSt11align_val_tRKSt9nothrow_t" ||
-         Name == "_ZnwjSt11align_val_t" || Name == "_ZnajSt11align_val_t" ||
-         Name == "_ZnwjSt11align_val_tRKSt9nothrow_t" ||
-         Name == "_ZnajSt11align_val_tRKSt9nothrow_t";
-}
-
-bool FlexFatSanitizer::isDirectAllocationBase(Value *Ptr) const {
-  auto *CB = dyn_cast<CallBase>(Ptr);
-  if (!CB)
-    return false;
-  const auto *F =
-      dyn_cast<Function>(CB->getCalledOperand()->stripPointerCasts());
-  if (!F)
-    return false;
-  StringRef Name = F->getName();
-  return Name == "malloc" || Name == "calloc" || Name == "realloc" ||
-         Name == "strdup" || Name == "strndup" || Name == "_Znwm" ||
-         Name == "_Znam" || Name == "_ZnwmRKSt9nothrow_t" ||
-         Name == "_ZnamRKSt9nothrow_t" || Name == "_Znwj" || Name == "_Znaj" ||
-         Name == "_ZnwjRKSt9nothrow_t" || Name == "_ZnajRKSt9nothrow_t";
-}
-
-bool FlexFatSanitizer::isDefinitelyNonFlexFat(
-    Value *Ptr, SmallPtrSetImpl<Value *> &Seen) const {
-  if (!Seen.insert(Ptr).second)
-    return true;
-  if (isa<AllocaInst>(Ptr) || isa<GlobalValue>(Ptr) ||
-      isa<ConstantPointerNull>(Ptr) || isa<UndefValue>(Ptr) ||
-      isa<PoisonValue>(Ptr))
-    return true;
-  if (auto *GEP = dyn_cast<GEPOperator>(Ptr))
-    return isDefinitelyNonFlexFat(GEP->getPointerOperand(), Seen);
-  if (auto *Cast = dyn_cast<BitCastOperator>(Ptr))
-    return isDefinitelyNonFlexFat(Cast->getOperand(0), Seen);
-  if (auto *Cast = dyn_cast<AddrSpaceCastOperator>(Ptr))
-    return isDefinitelyNonFlexFat(Cast->getOperand(0), Seen);
-  if (auto *Freeze = dyn_cast<FreezeInst>(Ptr))
-    return isDefinitelyNonFlexFat(Freeze->getOperand(0), Seen);
-  if (auto *Select = dyn_cast<SelectInst>(Ptr))
-    return isDefinitelyNonFlexFat(Select->getTrueValue(), Seen) &&
-           isDefinitelyNonFlexFat(Select->getFalseValue(), Seen);
-  if (auto *Phi = dyn_cast<PHINode>(Ptr)) {
-    for (Value *Incoming : Phi->incoming_values())
-      if (!isDefinitelyNonFlexFat(Incoming, Seen))
-        return false;
-    return true;
-  }
-  return false;
+  I->setMetadata(LLVMContext::MD_nosanitize, emptyMetadata());
 }
 
 Value *FlexFatSanitizer::getRecoveredBase(Value *CompanionBase) {
@@ -492,9 +440,8 @@ Value *FlexFatSanitizer::getRecoveredBase(Value *CompanionBase) {
       IRB.CreateIntToPtr(G.Base, CompanionBase->getType(), "flexfat.base");
   RecoveredBases[CompanionBase] = Base;
   RecoveredBaseOrigins[Base] = CompanionBase;
-  SafeTableIndices[Base] = G.Index;
   BaseSizes[Base] = G.Size;
-  ++BoundsIRGeneration;
+  AddedHelperIR = true;
   return Base;
 }
 
@@ -502,7 +449,7 @@ GeometryRecord &FlexFatSanitizer::getGeometry(IRBuilder<> &B, Value *Ptr) {
   auto &G = Geometries[Ptr];
   if (G.Raw)
     return G;
-  G = emitGeometry(B, Ptr, false);
+  G = emitGeometry(B, Ptr);
   G.PrepareBefore = &*B.GetInsertPoint();
   return G;
 }
@@ -518,8 +465,7 @@ GeometryRecord &FlexFatSanitizer::getTemporalGeometry(Value *Ptr) {
   return G;
 }
 
-GeometryRecord FlexFatSanitizer::emitGeometry(IRBuilder<> &B, Value *Ptr,
-                                              bool Temporal) {
+GeometryRecord FlexFatSanitizer::emitGeometry(IRBuilder<> &B, Value *Ptr) {
   GeometryRecord G;
   G.Tagged = B.CreatePtrToInt(Ptr, IntptrTy, "flexfat.root.int");
   G.Raw = Options.hasTBI()
@@ -534,20 +480,18 @@ GeometryRecord FlexFatSanitizer::emitGeometry(IRBuilder<> &B, Value *Ptr,
 #else
   if (Options.hasTBI()) {
     // Pow2 classes have size 2^(class+4). Derive immutable geometry from the
-    // region instead of reading the size and mask tables on each root. All
-    // foreign regions use the zero-index bias sentinel, including high ones.
+    // region instead of reading the size and mask tables on each root.
     Value *Region =
         B.CreateLShr(G.Raw, B.getInt64(RegionSizeLog), "flexfat.region.raw");
     Value *Class =
         B.CreateSub(Region, B.getInt64(ManagedTableBegin), "flexfat.class");
     G.Managed =
         B.CreateICmpULT(Class, B.getInt64(NumSizeClasses), "flexfat.managed");
-    G.Index =
-        B.CreateSelect(G.Managed, Region, B.getInt64(0), "flexfat.region");
-    Value *Shift = B.CreateSelect(G.Managed, B.CreateAdd(Class, B.getInt64(MinSizeLog)),
-                                  B.getInt64(0), "flexfat.size.shift");
+    G.Shift = B.CreateSelect(G.Managed,
+                             B.CreateAdd(Class, B.getInt64(MinSizeLog)),
+                             B.getInt64(0), "flexfat.size.shift");
     Value *ManagedSize =
-        B.CreateShl(B.getInt64(1), Shift, "flexfat.managed.size");
+        B.CreateShl(B.getInt64(1), G.Shift, "flexfat.managed.size");
     G.Size =
         B.CreateSelect(G.Managed, ManagedSize, B.getInt64(-1), "flexfat.size");
     Value *Mask = B.CreateSelect(G.Managed, B.CreateNeg(ManagedSize),
@@ -556,17 +500,15 @@ GeometryRecord FlexFatSanitizer::emitGeometry(IRBuilder<> &B, Value *Ptr,
   } else {
     G.Index = getSafeTableIndex(B, G.Raw);
     G.Size = B.CreateZExtOrTrunc(
-        loadFromFixedTable(B, TablesBase, B.getInt64Ty(), G.Index), IntptrTy);
+        loadFromFixedTable(B, kTablesBase, B.getInt64Ty(), G.Index), IntptrTy);
     Value *Mask = B.CreateZExtOrTrunc(
-        loadFromFixedTable(B, TablesBase + 3 * kTablesOffset, B.getInt64Ty(),
+        loadFromFixedTable(B, kTablesBase + 3 * kTablesOffset, B.getInt64Ty(),
                            G.Index),
         IntptrTy);
     Mask->setName("flexfat.mask");
     G.Base = B.CreateAnd(G.Raw, Mask, "flexfat.base.int");
   }
 #endif
-  if (Options.hasTBI() && Temporal)
-    materializeTemporalGeometry(B, G);
   return G;
 }
 
@@ -612,14 +554,10 @@ void FlexFatSanitizer::materializeTemporalGeometry(IRBuilder<> &B,
     // One byte per slot, concatenating the POW2 classes below the anchor.
     // For slot shift s, prefix = 2^29 - (2^33 >> s). Combining that prefix
     // with the within-region slot index gives a single signed shift.
-    Value *Class = B.CreateSub(B.CreateLShr(G.Raw, B.getInt64(32)),
-                               B.getInt64(ManagedTableBegin));
-    Value *Shift = B.CreateSelect(G.Managed, B.CreateAdd(Class, B.getInt64(MinSizeLog)),
-                                  B.getInt64(0));
     Value *Within = B.CreateAnd(G.Raw, B.getInt64(0xffffffffULL));
     Value *Biased = B.CreateSub(Within, B.getInt64(1ULL << 33));
-    Value *Offset = B.CreateAShr(Biased, Shift);
-    // Clamp foreign shifts above to avoid poison, then select the zero
+    Value *Offset = B.CreateAShr(Biased, G.Shift);
+    // Foreign shifts are zero, which avoids poison. Select the zero
     // sentinel at the anchor. Keep the anchor outside the select so the
     // offset can feed a register-offset byte load. An integer add is folded
     // into the select by InstCombine, preventing this addressing mode when
@@ -641,13 +579,18 @@ void FlexFatSanitizer::materializeTemporalGeometry(IRBuilder<> &B,
 #endif
 }
 
-Value *FlexFatSanitizer::getMemoizedTableIndex(Value *CompanionBase) const {
-  if (auto It = SafeTableIndices.find(CompanionBase);
-      It != SafeTableIndices.end())
-    return It->second;
-  if (isa<ConstantPointerNull>(CompanionBase))
-    return ConstantInt::get(IntptrTy, 0);
-  return nullptr;
+// The slot size for a companion base. Direct allocation results have no
+// recovery site to record one, so load it where it is needed.
+Value *FlexFatSanitizer::getBaseSize(IRBuilder<> &B, Value *Base,
+                                     Value *BaseInt) {
+  if (Value *Size = BaseSizes.lookup(Base))
+    return Size;
+  if (auto G = Geometries.find(Base); G != Geometries.end())
+    return G->second.Size;
+  return B.CreateZExtOrTrunc(
+      loadFromFixedTable(B, kTablesBase, B.getInt64Ty(),
+                         getSafeTableIndex(B, BaseInt)),
+      IntptrTy);
 }
 
 Value *FlexFatSanitizer::getSafeTableIndex(IRBuilder<> &IRB, Value *PtrInt) {
@@ -692,33 +635,42 @@ std::optional<uint64_t> FlexFatSanitizer::getAllocationUpperBound(Value *Ptr) {
   return StaticUpperBound;
 }
 
-SelectProvenance FlexFatSanitizer::analyzeSelectOperand(Value *Ptr) {
-  SmallPtrSet<Value *, 16> NonFlexFatSeen;
-  if (isDefinitelyNonFlexFat(Ptr, NonFlexFatSeen))
-    return {nullptr, BaseKind::NonFlexFat, UINT64_MAX};
+void FlexFatSanitizer::advanceStaticBound(std::optional<uint64_t> &Bound,
+                                          GEPOperator *GEP) {
+  if (!Bound)
+    return;
+  APInt Offset(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
+  if (GEP->accumulateConstantOffset(DL, Offset) && Offset.isNonNegative() &&
+      Offset.getActiveBits() <= 64 && Offset.getZExtValue() <= *Bound)
+    *Bound -= Offset.getZExtValue();
+  else
+    Bound.reset();
+}
+
+Value *FlexFatSanitizer::castBase(Value *Base, Type *Ty, Instruction *Def) {
+  IRBuilder<> IRB(Def->getNextNode());
+  IRB.SetNoSanitizeMetadata();
+  Value *Cast = IRB.CreateAddrSpaceCast(Base, Ty, "flexfat.base.cast");
+  if (Value *Size = BaseSizes.lookup(Base))
+    BaseSizes[Cast] = Size;
+  AddedHelperIR |= isa<Instruction>(Cast);
+  return Cast;
+}
+
+BoundsRecord FlexFatSanitizer::analyzeSelectOperand(Value *Ptr) {
+  if (isDefinitelyNonFlexFat(Ptr))
+    return {Ptr, nullptr, BaseKind::NonFlexFat, UINT64_MAX};
 
   if (auto *GEP = dyn_cast<GEPOperator>(Ptr)) {
-    SelectProvenance Result = analyzeSelectOperand(GEP->getPointerOperand());
-    if (Result.StaticUpperBound) {
-      APInt Offset(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
-      if (GEP->accumulateConstantOffset(DL, Offset) && Offset.isNonNegative() &&
-          Offset.getActiveBits() <= 64 &&
-          Offset.getZExtValue() <= *Result.StaticUpperBound)
-        *Result.StaticUpperBound -= Offset.getZExtValue();
-      else
-        Result.StaticUpperBound.reset();
-    }
+    BoundsRecord Result = analyzeSelectOperand(GEP->getPointerOperand());
+    advanceStaticBound(Result.StaticUpperBound, GEP);
     return Result;
   }
-  if (auto *Cast = dyn_cast<BitCastOperator>(Ptr))
-    return analyzeSelectOperand(Cast->getOperand(0));
-  if (auto *Cast = dyn_cast<AddrSpaceCastOperator>(Ptr))
-    return analyzeSelectOperand(Cast->getOperand(0));
-  if (auto *Freeze = dyn_cast<FreezeInst>(Ptr))
-    return analyzeSelectOperand(Freeze->getOperand(0));
-  if (isAllocationResult(Ptr))
-    return {Ptr, BaseKind::StaticKnown, getAllocationUpperBound(Ptr)};
-  return {Ptr, BaseKind::Dynamic, 0};
+  if (isa<BitCastOperator, AddrSpaceCastOperator, FreezeInst>(Ptr))
+    return analyzeSelectOperand(cast<User>(Ptr)->getOperand(0));
+  if (getAllocationKind(Ptr) != AllocationKind::None)
+    return {Ptr, Ptr, BaseKind::StaticKnown, getAllocationUpperBound(Ptr)};
+  return {Ptr, Ptr, BaseKind::Dynamic, 0};
 }
 
 BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
@@ -740,85 +692,42 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
                           std::optional<uint64_t> StaticUpperBound = 0) {
     return BoundsRecord{Ptr, Base, Kind, StaticUpperBound};
   };
-  auto nonFlexFat = [&]() {
-    return makeRecord(
-        ConstantPointerNull::get(cast<PointerType>(Ptr->getType())),
-        BaseKind::NonFlexFat, UINT64_MAX);
-  };
-
-  SmallPtrSet<Value *, 16> NonFlexFatSeen;
-  if (isDefinitelyNonFlexFat(Ptr, NonFlexFatSeen)) {
-    BoundsRecord Result = nonFlexFat();
-    Bounds[Ptr] = Result;
-    return Result;
-  }
+  if (isDefinitelyNonFlexFat(Ptr))
+    return Bounds[Ptr] = makeRecord(
+               ConstantPointerNull::get(cast<PointerType>(Ptr->getType())),
+               BaseKind::NonFlexFat, UINT64_MAX);
 
   BoundsRecord Result;
-  if (isAllocationResult(Ptr)) {
-    Value *Base = isDirectAllocationBase(Ptr) ? Ptr : getRecoveredBase(Ptr);
+  if (AllocationKind Kind = getAllocationKind(Ptr);
+      Kind != AllocationKind::None) {
+    Value *Base = Kind == AllocationKind::Direct ? Ptr : getRecoveredBase(Ptr);
     Result =
         makeRecord(Base, BaseKind::StaticKnown, getAllocationUpperBound(Ptr));
   } else if (auto *GEP = dyn_cast<GEPOperator>(Ptr)) {
     Result = getBounds(GEP->getPointerOperand());
     Result.CheckedPointer = Ptr;
-    if (Result.StaticUpperBound) {
-      APInt Offset(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
-      if (GEP->accumulateConstantOffset(DL, Offset) && Offset.isNonNegative() &&
-          Offset.getActiveBits() <= 64 &&
-          Offset.getZExtValue() <= *Result.StaticUpperBound)
-        *Result.StaticUpperBound -= Offset.getZExtValue();
-      else
-        Result.StaticUpperBound.reset();
-    }
-  } else if (auto *Cast = dyn_cast<BitCastOperator>(Ptr)) {
-    Result = getBounds(Cast->getOperand(0));
+    advanceStaticBound(Result.StaticUpperBound, GEP);
+  } else if (isa<BitCastOperator, FreezeInst>(Ptr)) {
+    Result = getBounds(cast<User>(Ptr)->getOperand(0));
     Result.CheckedPointer = Ptr;
   } else if (auto *Cast = dyn_cast<AddrSpaceCastInst>(Ptr)) {
     Result = getBounds(Cast->getOperand(0));
     Result.CheckedPointer = Ptr;
-    if (Result.Kind != BaseKind::NonFlexFat) {
-      Value *OriginalBase = Result.CompanionBase;
-      IRBuilder<> IRB(Cast->getNextNode());
-      IRB.SetNoSanitizeMetadata();
-      Result.CompanionBase = IRB.CreateAddrSpaceCast(
-          Result.CompanionBase, Cast->getType(), "flexfat.base.cast");
-      if (Value *Index = getMemoizedTableIndex(OriginalBase))
-        SafeTableIndices[Result.CompanionBase] = Index;
-      if (Value *Size = BaseSizes.lookup(OriginalBase))
-        BaseSizes[Result.CompanionBase] = Size;
-      BoundsIRGeneration += isa<Instruction>(Result.CompanionBase);
-    } else {
-      Result.CompanionBase =
-          ConstantPointerNull::get(cast<PointerType>(Cast->getType()));
-    }
-  } else if (auto *Freeze = dyn_cast<FreezeInst>(Ptr)) {
-    Result = getBounds(Freeze->getOperand(0));
-    Result.CheckedPointer = Ptr;
+    Result.CompanionBase =
+        castBase(Result.CompanionBase, Cast->getType(), Cast);
   } else if (auto *Select = dyn_cast<SelectInst>(Ptr)) {
-    SelectProvenance TrueInfo = analyzeSelectOperand(Select->getTrueValue());
-    SelectProvenance FalseInfo = analyzeSelectOperand(Select->getFalseValue());
+    BoundsRecord TrueInfo = analyzeSelectOperand(Select->getTrueValue());
+    BoundsRecord FalseInfo = analyzeSelectOperand(Select->getFalseValue());
     std::optional<uint64_t> StaticUpperBound =
         TrueInfo.StaticUpperBound && FalseInfo.StaticUpperBound
             ? std::optional<uint64_t>(std::min(*TrueInfo.StaticUpperBound,
                                                *FalseInfo.StaticUpperBound))
             : std::nullopt;
-    if (TrueInfo.Kind == BaseKind::NonFlexFat &&
-        FalseInfo.Kind == BaseKind::NonFlexFat) {
-      Result = nonFlexFat();
-    } else if (TrueInfo.Root && TrueInfo.Root == FalseInfo.Root) {
-      BoundsRecord RootBounds = getBounds(TrueInfo.Root);
-      Value *Base = RootBounds.CompanionBase;
-      if (Base->getType() != Select->getType()) {
-        IRBuilder<> IRB(Select->getNextNode());
-        IRB.SetNoSanitizeMetadata();
-        Base = IRB.CreateAddrSpaceCast(Base, Select->getType(),
-                                       "flexfat.base.cast");
-        if (Value *Index = getMemoizedTableIndex(RootBounds.CompanionBase))
-          SafeTableIndices[Base] = Index;
-        if (Value *Size = BaseSizes.lookup(RootBounds.CompanionBase))
-          BaseSizes[Base] = Size;
-        BoundsIRGeneration += isa<Instruction>(Base);
-      }
+    if (TrueInfo.CompanionBase &&
+        TrueInfo.CompanionBase == FalseInfo.CompanionBase) {
+      Value *Base = getBounds(TrueInfo.CompanionBase).CompanionBase;
+      if (Base->getType() != Select->getType())
+        Base = castBase(Base, Select->getType(), Select);
       Result = makeRecord(Base,
                           TrueInfo.Kind == FalseInfo.Kind ? TrueInfo.Kind
                                                           : BaseKind::Dynamic,
@@ -830,57 +739,23 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
   } else if (auto *Phi = dyn_cast<PHINode>(Ptr)) {
     BasicBlock::iterator InsertPt = Phi->getParent()->getFirstNonPHIIt();
     unsigned NumIncoming = Phi->getNumIncomingValues();
-    auto HasDirectAllocation = [&](Value *V, auto &&Recurse,
-                                   SmallPtrSetImpl<Value *> &Seen) -> bool {
-      if (!Seen.insert(V).second)
-        return false;
-      if (isDirectAllocationBase(V))
-        return true;
-      if (auto *GEP = dyn_cast<GEPOperator>(V))
-        return Recurse(GEP->getPointerOperand(), Recurse, Seen);
-      if (auto *Cast = dyn_cast<BitCastOperator>(V))
-        return Recurse(Cast->getOperand(0), Recurse, Seen);
-      if (auto *Cast = dyn_cast<AddrSpaceCastOperator>(V))
-        return Recurse(Cast->getOperand(0), Recurse, Seen);
-      if (auto *Freeze = dyn_cast<FreezeInst>(V))
-        return Recurse(Freeze->getOperand(0), Recurse, Seen);
-      if (auto *Select = dyn_cast<SelectInst>(V))
-        return Recurse(Select->getTrueValue(), Recurse, Seen) ||
-               Recurse(Select->getFalseValue(), Recurse, Seen);
-      if (auto *IncomingPhi = dyn_cast<PHINode>(V))
-        for (Value *Incoming : IncomingPhi->incoming_values())
-          if (Recurse(Incoming, Recurse, Seen))
-            return true;
-      return false;
-    };
-    bool UseIndexPhi = true;
-    SmallPtrSet<Value *, 16> DirectSeen;
-    for (Value *Incoming : Phi->incoming_values())
-      if (HasDirectAllocation(Incoming, HasDirectAllocation, DirectSeen)) {
-        UseIndexPhi = false;
-        break;
-      }
+    bool UseSizePhi = !anyPointerSource(Phi, [](Value *V) {
+      return getAllocationKind(V) == AllocationKind::Direct;
+    });
 
     auto *BasePhi =
         PHINode::Create(Phi->getType(), NumIncoming, "flexfat.base", InsertPt);
-    PHINode *IndexPhi =
-        UseIndexPhi
-            ? PHINode::Create(IntptrTy, NumIncoming, "flexfat.region", InsertPt)
-            : nullptr;
-    PHINode *SizePhi = UseIndexPhi ? PHINode::Create(IntptrTy, NumIncoming,
-                                                     "flexfat.size", InsertPt)
-                                   : nullptr;
+    PHINode *SizePhi = UseSizePhi ? PHINode::Create(IntptrTy, NumIncoming,
+                                                    "flexfat.size", InsertPt)
+                                  : nullptr;
     markNoSanitize(BasePhi);
-    if (IndexPhi) {
-      markNoSanitize(IndexPhi);
+    if (SizePhi) {
       markNoSanitize(SizePhi);
       BaseSizes[BasePhi] = SizePhi;
     }
-    BoundsIRGeneration += IndexPhi ? 3 : 1;
+    AddedHelperIR = true;
     Result = makeRecord(BasePhi, BaseKind::Dynamic, std::nullopt);
     Bounds[Ptr] = Result;
-    if (IndexPhi)
-      SafeTableIndices[BasePhi] = IndexPhi;
 
     // Complete the companion PHI's predecessor list before recursively
     // resolving any incoming value.  Recovering an invoke result splits its
@@ -890,16 +765,11 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
     for (unsigned I = 0; I != NumIncoming; ++I)
       BasePhi->addIncoming(PoisonValue::get(Phi->getType()),
                            Phi->getIncomingBlock(I));
-    if (IndexPhi)
-      for (unsigned I = 0; I != NumIncoming; ++I)
-        IndexPhi->addIncoming(PoisonValue::get(IntptrTy),
-                              Phi->getIncomingBlock(I));
     if (SizePhi)
       for (unsigned I = 0; I != NumIncoming; ++I)
         SizePhi->addIncoming(PoisonValue::get(IntptrTy),
                              Phi->getIncomingBlock(I));
 
-    bool AllNonFlexFat = true;
     std::optional<uint64_t> StaticUpperBound = UINT64_MAX;
     DenseMap<BasicBlock *, unsigned> IncomingEdges;
     for (unsigned I = 0; I != NumIncoming; ++I) {
@@ -910,83 +780,26 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
           IncomingEdges.try_emplace(Phi->getIncomingBlock(I), I);
       if (!IsNew) {
         BasePhi->setIncomingValue(I, BasePhi->getIncomingValue(Edge->second));
-        if (IndexPhi) {
-          IndexPhi->setIncomingValue(I,
-                                     IndexPhi->getIncomingValue(Edge->second));
+        if (SizePhi)
           SizePhi->setIncomingValue(I, SizePhi->getIncomingValue(Edge->second));
-        }
       } else {
         BasePhi->setIncomingValue(I, Incoming.CompanionBase);
-        if (IndexPhi) {
-          Value *IncomingIndex = getMemoizedTableIndex(Incoming.CompanionBase);
-          assert(IncomingIndex &&
-                 "companion base is missing its safe table index");
-          IndexPhi->setIncomingValue(I, IncomingIndex);
-          Value *Size = BaseSizes.lookup(Incoming.CompanionBase);
-          if (!Size) {
-            IRBuilder<> B(Phi->getIncomingBlock(I)->getTerminator());
-            B.SetNoSanitizeMetadata();
-            Size = B.CreateZExtOrTrunc(loadFromFixedTable(B, TablesBase,
-                                                          B.getInt64Ty(),
-                                                          IncomingIndex),
-                                       IntptrTy);
-          }
-          SizePhi->setIncomingValue(I, Size);
+        if (SizePhi) {
+          IRBuilder<> B(Phi->getIncomingBlock(I)->getTerminator());
+          B.SetNoSanitizeMetadata();
+          // Direct allocations disable SizePhi, so only null bases can lack a
+          // recorded size here.
+          SizePhi->setIncomingValue(
+              I, getBaseSize(B, Incoming.CompanionBase, B.getInt64(0)));
         }
       }
-      AllNonFlexFat &= Incoming.Kind == BaseKind::NonFlexFat;
       if (StaticUpperBound && Incoming.StaticUpperBound)
         *StaticUpperBound =
             std::min(*StaticUpperBound, *Incoming.StaticUpperBound);
       else
         StaticUpperBound.reset();
     }
-    if (AllNonFlexFat)
-      Result.Kind = BaseKind::NonFlexFat;
     Result.StaticUpperBound = StaticUpperBound;
-  } else if (auto *CE = dyn_cast<ConstantExpr>(Ptr)) {
-    if (CE->isCast() && CE->getOperand(0)->getType()->isPointerTy()) {
-      Result = getBounds(CE->getOperand(0));
-      Result.CheckedPointer = Ptr;
-    } else if (CE->getOpcode() == Instruction::IntToPtr) {
-      auto *AddressConstant = dyn_cast<ConstantInt>(CE->getOperand(0));
-      if (!AddressConstant) {
-        Result = makeRecord(
-            ConstantPointerNull::get(cast<PointerType>(Ptr->getType())),
-            BaseKind::Dynamic, std::nullopt);
-      } else {
-        uint64_t Address = AddressConstant->getValue()
-                               .zextOrTrunc(IntptrTy->getIntegerBitWidth())
-                               .getZExtValue();
-        uint64_t RegionIndex =
-            Address < UserAddressLimit ? Address >> RegionSizeLog : 0;
-        bool IsManaged = RegionIndex >= ManagedTableBegin &&
-                         RegionIndex < ManagedTableBegin + NumSizeClasses;
-        uint64_t BaseAddress = 0;
-        if (IsManaged) {
-          uint64_t ClassIndex = RegionIndex - ManagedTableBegin;
-#ifdef FLEXFAT_CUSTOM_CONFIG
-          uint64_t AllocSize = kFlexFatGenSizes[ClassIndex];
-#else
-          uint64_t AllocSize = 1ULL << (ClassIndex + MinSizeLog);
-#endif
-          BaseAddress = Address - Address % AllocSize;
-        } else {
-          RegionIndex = 0;
-        }
-
-        Constant *Base =
-            ConstantExpr::getIntToPtr(ConstantInt::get(IntptrTy, BaseAddress),
-                                      cast<PointerType>(Ptr->getType()));
-        SafeTableIndices[Base] = ConstantInt::get(IntptrTy, RegionIndex);
-        Result = makeRecord(Base, BaseKind::Dynamic, std::nullopt);
-      }
-    } else {
-      // Unknown constant expressions use the foreign-pointer sentinel.
-      Result = makeRecord(
-          ConstantPointerNull::get(cast<PointerType>(Ptr->getType())),
-          BaseKind::Dynamic, std::nullopt);
-    }
   } else {
     // Arguments, loads, inttoptr, aggregate extraction, and unknown call
     // results follow LowFat's input-pointer rule: recover the base from the
@@ -1012,63 +825,6 @@ bool FlexFatSanitizer::doesIntEscape(Value *V,
       return true;
   }
   return false;
-}
-
-std::optional<unsigned>
-FlexFatSanitizer::getConsumedOperandIndex(const CallBase &CB) const {
-  auto findOperand = [&](Value *Consumed) -> std::optional<unsigned> {
-    if (!Consumed)
-      return std::nullopt;
-
-    // Allocation attributes precisely identify the consumed parameter, even
-    // when the same SSA value is also passed in another argument position.
-    for (unsigned I = 0; I != CB.arg_size(); ++I)
-      if (CB.paramHasAttr(I, Attribute::AllocatedPointer) &&
-          CB.getArgOperand(I) == Consumed)
-        return I;
-    for (unsigned I = 0; I != CB.arg_size(); ++I)
-      if (CB.getArgOperand(I) == Consumed)
-        return I;
-    return std::nullopt;
-  };
-
-  if (std::optional<unsigned> Freed = findOperand(getFreedOperand(&CB, &TLI)))
-    return Freed;
-  if (std::optional<unsigned> Reallocated =
-          findOperand(getReallocatedOperand(&CB)))
-    return Reallocated;
-
-  // Ordinary free/realloc-family declarations may be described by TLI rather
-  // than LLVM allocation attributes.  All supported library variants consume
-  // their first operand.
-  const Function *Callee = CB.getCalledFunction();
-  LibFunc TLIFn;
-  if (!CB.isNoBuiltin() && Callee && TLI.getLibFunc(*Callee, TLIFn) &&
-      TLI.has(TLIFn)) {
-    switch (TLIFn) {
-    case LibFunc_free:
-    case LibFunc_vec_free:
-    case LibFunc_realloc:
-    case LibFunc_reallocf:
-    case LibFunc_reallocarray:
-      if (CB.arg_size() && CB.getArgOperand(0)->getType()->isPointerTy())
-        return 0;
-      break;
-    default:
-      break;
-    }
-  }
-  return std::nullopt;
-}
-
-bool FlexFatSanitizer::isWriteCheck(CheckKind Kind) {
-  return Kind == CheckKind::Write || Kind == CheckKind::MemIntrinsicWrite;
-}
-
-bool FlexFatSanitizer::isEscapeCheck(CheckKind Kind) {
-  return Kind == CheckKind::CallEscape || Kind == CheckKind::ReturnEscape ||
-         Kind == CheckKind::StoreEscape || Kind == CheckKind::IntegerEscape ||
-         Kind == CheckKind::AggregateEscape;
 }
 
 bool FlexFatSanitizer::instrumentPointerCheck(Instruction *I, Value *Ptr,
@@ -1115,19 +871,7 @@ bool FlexFatSanitizer::instrumentPointerCheck(Instruction *I, Value *Ptr,
     CheckInsertBefore = ThenTerm;
   }
 
-  Value *RegionIndex = getMemoizedTableIndex(BasePtr);
-  if (!RegionIndex)
-    RegionIndex = getSafeTableIndex(*CheckIRB, BasePtrInt);
-
-  Type *I64Ty = Type::getInt64Ty(M.getContext());
-  Value *AllocSize64 = BaseSizes.lookup(BasePtr);
-  if (!AllocSize64)
-    if (auto G = Geometries.find(BasePtr); G != Geometries.end())
-      AllocSize64 = G->second.Size;
-  if (!AllocSize64)
-    AllocSize64 = loadFromFixedTable(*CheckIRB, TablesBase + 0 * kTablesOffset,
-                                     I64Ty, RegionIndex);
-  Value *AllocSize = CheckIRB->CreateZExtOrTrunc(AllocSize64, IntptrTy);
+  Value *AllocSize = getBaseSize(*CheckIRB, BasePtr, BasePtrInt);
 
   emitOobCheck(*CheckIRB, PtrInt, BasePtrInt, AllocSize, FixedAccessSize,
                SizeInt, CheckInsertBefore, Kind);
@@ -1135,42 +879,19 @@ bool FlexFatSanitizer::instrumentPointerCheck(Instruction *I, Value *Ptr,
 }
 
 bool FlexFatSanitizer::instrumentMemoryAccess(Instruction *I, Value *Ptr,
-                                              Type *AccessTy) {
+                                              Type *AccessTy, CheckKind Kind) {
   TypeSize AccessSize = DL.getTypeStoreSize(AccessTy);
-  bool IsWrite =
-      isa<StoreInst>(I) || isa<AtomicRMWInst>(I) || isa<AtomicCmpXchgInst>(I);
   if (AccessSize.isScalable()) {
     if (getBounds(Ptr).Kind == BaseKind::NonFlexFat)
       return false;
     IRBuilder<> B(I);
     B.SetNoSanitizeMetadata();
     return instrumentPointerCheck(I, Ptr, 0,
-                                  B.CreateTypeSize(IntptrTy, AccessSize),
-                                  IsWrite ? CheckKind::Write : CheckKind::Read);
+                                  B.CreateTypeSize(IntptrTy, AccessSize), Kind);
   }
   uint64_t CheckedSize =
       Options.CheckWholeAccess ? AccessSize.getFixedValue() : 0;
-  CheckKind Kind = IsWrite ? CheckKind::Write : CheckKind::Read;
-  if (!instrumentPointerCheck(I, Ptr, CheckedSize, nullptr, Kind))
-    return false;
-  if (isa<LoadInst>(I))
-    NumInstrumentedLoads++;
-  else if (isa<StoreInst>(I))
-    NumInstrumentedStores++;
-  else
-    NumInstrumentedAtomics++;
-  return true;
-}
-
-bool FlexFatSanitizer::instrumentMemoryRange(Instruction *I, Value *Ptr,
-                                             Value *Size, CheckKind Kind) {
-  if (auto *ConstantSize = dyn_cast<ConstantInt>(Size);
-      ConstantSize && ConstantSize->isZero())
-    return false;
-  if (!instrumentPointerCheck(I, Ptr, 0, Size, Kind))
-    return false;
-  NumInstrumentedMemIntrinsics++;
-  return true;
+  return instrumentPointerCheck(I, Ptr, CheckedSize, nullptr, Kind);
 }
 
 std::pair<Value *, Value *>
@@ -1184,30 +905,13 @@ FlexFatSanitizer::getStoreEscapeOperands(Value *Ptr) {
 
   // Only follow explicit undefined origins. Loads, calls and freeze results
   // are ordinary pointers whose escape checks must remain enabled.
-  SmallPtrSet<Value *, 16> Seen;
-  auto HasUndefined = [&](auto &&Self, Value *V) -> bool {
-    if (!Seen.insert(V).second)
-      return false;
-    if (isa<UndefValue>(V) || isa<PoisonValue>(V))
-      return true;
-    if (auto *Phi = dyn_cast<PHINode>(V)) {
-      for (Value *Incoming : Phi->incoming_values())
-        if (Self(Self, Incoming))
-          return true;
-    } else if (auto *Select = dyn_cast<SelectInst>(V)) {
-      return Self(Self, Select->getTrueValue()) ||
-             Self(Self, Select->getFalseValue());
-    } else if (auto *GEP = dyn_cast<GetElementPtrInst>(V)) {
-      return Self(Self, GEP->getPointerOperand());
-    } else if (isa<BitCastInst>(V) || isa<AddrSpaceCastInst>(V)) {
-      return Self(Self, cast<Instruction>(V)->getOperand(0));
-    }
-    return false;
-  };
-  if (!HasUndefined(HasUndefined, Ptr))
+  if (!anyPointerSource(
+          Ptr, [](Value *V) { return isa<UndefValue>(V); },
+          /*ThroughFreeze=*/false))
     return {Ptr, True};
-  if (isa<UndefValue>(Ptr) || isa<PoisonValue>(Ptr))
+  if (isa<UndefValue>(Ptr))
     return {Null, False};
+  AddedHelperIR = true;
 
   // A safe parallel pointer graph keeps speculative bounds recovery away
   // from undef/poison as well. Merely guarding the final comparison would not
@@ -1221,7 +925,6 @@ FlexFatSanitizer::getStoreEscapeOperands(Value *Ptr) {
                                  "flexfat.escape.pointer", Insert);
     markNoSanitize(Defined);
     markNoSanitize(Safe);
-    EscapeIRModified = true;
     StoreEscapeOperands[Ptr] = {Safe, Defined};
     for (unsigned N = 0; N != Phi->getNumIncomingValues(); ++N) {
       Defined->addIncoming(False, Phi->getIncomingBlock(N));
@@ -1248,13 +951,8 @@ FlexFatSanitizer::getStoreEscapeOperands(Value *Ptr) {
     // so the check pointer and its definedness predicate select the same arm.
     Value *Condition =
         B.CreateFreeze(Select->getCondition(), "flexfat.escape.condition");
-    EscapeIRModified |= Condition != Select->getCondition();
     Safe = B.CreateSelect(Condition, T, F, "flexfat.escape.pointer");
     Defined = B.CreateSelect(Condition, TD, FD, "flexfat.escape.defined");
-    // IRBuilder may fold either select to an existing value.
-    EscapeIRModified |= isa<Instruction>(Safe) && Safe != T && Safe != F;
-    EscapeIRModified |= isa<Instruction>(Defined) && Defined != TD &&
-                        Defined != FD;
   } else {
     auto [Operand, IsDefined] = getStoreEscapeOperands(Inst->getOperand(0));
     auto *Clone = Inst->clone();
@@ -1264,7 +962,6 @@ FlexFatSanitizer::getStoreEscapeOperands(Value *Ptr) {
     if (auto *GEP = dyn_cast<GetElementPtrInst>(Clone))
       GEP->setNoWrapFlags(GEPNoWrapFlags::none());
     B.Insert(Clone, "flexfat.escape.derived");
-    EscapeIRModified = true;
     markNoSanitize(Clone);
     Safe = B.CreateSelect(IsDefined, Clone, Null, "flexfat.escape.pointer");
     // Constant predicates can fold this to Clone or Null; neither needs an
@@ -1392,80 +1089,71 @@ bool FlexFatSanitizer::instrumentPointerEscape(Instruction *I, Value *Ptr,
       // This block contains only the escape check. The original destination
       // check and store execute on both paths.
       CheckBefore = SplitBlockAndInsertIfThen(Defined, I, /*Unreachable=*/false);
-      EscapeIRModified = true;
       markNoSanitize(CheckBefore);
     }
     Ptr = Safe;
   }
-  if (!instrumentPointerCheck(CheckBefore, Ptr, 0, nullptr, Kind))
-    return false;
-  NumInstrumentedEscapes++;
-  return true;
+  return instrumentPointerCheck(CheckBefore, Ptr, 0, nullptr, Kind);
 }
 
-void FlexFatSanitizer::prepareBounds(Instruction *I) {
-  auto Prepare = [this](Value *Ptr) {
-    // Vector escape operands are extracted and checked lane by lane later.
-    if (Ptr->getType()->isPointerTy())
-      (void)getBounds(Ptr);
+/// List the operands of I to check, in check order.
+void FlexFatSanitizer::collectOperands(
+    Instruction *I, SmallVectorImpl<CheckedOperand> &Operands) {
+  auto Access = [&](Value *Ptr, Type *Ty, CheckKind Kind) {
+    Operands.push_back({I, Ptr, Kind, Ty});
+  };
+  auto Range = [&](Value *Ptr, Value *Length, CheckKind Kind) {
+    if (auto *C = dyn_cast<ConstantInt>(Length); !C || !C->isZero())
+      Operands.push_back({I, Ptr, Kind, nullptr, Length});
+  };
+  auto Escape = [&](Value *V, CheckKind Kind = CheckKind::Escape) {
+    if (V && V->getType()->isPointerTy())
+      Operands.push_back({I, V, Kind});
   };
 
   if (auto *LI = dyn_cast<LoadInst>(I))
-    Prepare(LI->getPointerOperand());
+    Access(LI->getPointerOperand(), LI->getType(), CheckKind::Read);
   else if (auto *SI = dyn_cast<StoreInst>(I)) {
-    Prepare(SI->getPointerOperand());
-    if (SI->getValueOperand()->getType()->isPointerTy())
-      Prepare(getStoreEscapeOperands(SI->getValueOperand()).first);
+    Access(SI->getPointerOperand(), SI->getValueOperand()->getType(),
+           CheckKind::Write);
+    Escape(SI->getValueOperand(), CheckKind::StoreEscape);
   } else if (auto *RMW = dyn_cast<AtomicRMWInst>(I))
-    Prepare(RMW->getPointerOperand());
+    Access(RMW->getPointerOperand(), RMW->getValOperand()->getType(),
+           CheckKind::Write);
   else if (auto *CmpXchg = dyn_cast<AtomicCmpXchgInst>(I))
-    Prepare(CmpXchg->getPointerOperand());
-  else if (auto *MS = dyn_cast<MemSetInst>(I)) {
-    if (auto *Size = dyn_cast<ConstantInt>(MS->getLength());
-        !Size || !Size->isZero())
-      Prepare(MS->getDest());
-  } else if (auto *MT = dyn_cast<MemTransferInst>(I)) {
-    if (auto *Size = dyn_cast<ConstantInt>(MT->getLength());
-        !Size || !Size->isZero()) {
-      Prepare(MT->getDest());
-      Prepare(MT->getSource());
-    }
-  } else if (auto *RI = dyn_cast<ReturnInst>(I)) {
-    Value *V = RI->getReturnValue();
-    if (V && V->getType()->isPointerTy())
-      Prepare(V);
-  } else if (auto *IV = dyn_cast<InsertValueInst>(I)) {
-    Value *V = IV->getInsertedValueOperand();
-    if (V->getType()->isPointerTy())
-      Prepare(V);
-  } else if (auto *IE = dyn_cast<InsertElementInst>(I)) {
-    Value *V = IE->getOperand(1);
-    if (V->getType()->isPointerTy())
-      Prepare(V);
-  } else if (auto *P2I = dyn_cast<PtrToIntInst>(I)) {
+    Access(CmpXchg->getPointerOperand(), CmpXchg->getNewValOperand()->getType(),
+           CheckKind::Write);
+  else if (auto *MS = dyn_cast<MemSetInst>(I))
+    Range(MS->getDest(), MS->getLength(), CheckKind::Write);
+  else if (auto *MT = dyn_cast<MemTransferInst>(I)) {
+    Range(MT->getDest(), MT->getLength(), CheckKind::Write);
+    Range(MT->getSource(), MT->getLength(), CheckKind::Read);
+  } else if (auto *RI = dyn_cast<ReturnInst>(I))
+    Escape(RI->getReturnValue());
+  else if (auto *IV = dyn_cast<InsertValueInst>(I))
+    Escape(IV->getInsertedValueOperand());
+  else if (auto *IE = dyn_cast<InsertElementInst>(I))
+    Escape(IE->getOperand(1));
+  else if (auto *P2I = dyn_cast<PtrToIntInst>(I)) {
+    // Vector operands are checked lane by lane.
     SmallPtrSet<Value *, 16> Seen;
     if (doesIntEscape(P2I, Seen))
-      Prepare(P2I->getPointerOperand());
-  } else if (auto *CB = dyn_cast<CallBase>(I)) {
-    std::optional<unsigned> Consumed = getConsumedOperandIndex(*CB);
+      Operands.push_back({I, P2I->getPointerOperand(), CheckKind::Escape});
+  } else if (auto *CB = dyn_cast<CallBase>(I);
+             CB && !isa<IntrinsicInst>(CB) &&
+             !(CB->getCalledFunction() &&
+               CB->getCalledFunction()->doesNotAccessMemory())) {
     SmallPtrSet<Value *, 4> CheckedArgs;
-    if (Consumed) {
-      CheckedArgs.insert(CB->getArgOperand(*Consumed));
-      Prepare(CB->getArgOperand(*Consumed));
-    }
-    for (unsigned ArgNo = 0; ArgNo != CB->arg_size(); ++ArgNo) {
-      Value *Arg = CB->getArgOperand(ArgNo);
-      if ((!Consumed || ArgNo != *Consumed) && Arg->getType()->isPointerTy() &&
-          CheckedArgs.insert(Arg).second)
-        Prepare(Arg);
-    }
+    for (Value *Arg : CB->args())
+      if (CheckedArgs.insert(Arg).second)
+        Escape(Arg);
   }
 }
 
 // Emit an ordinary generation observation for each covered access, like
 // HWASan. Later optimization may reuse observations when no intervening
 // operation can invalidate them.
-bool FlexFatSanitizer::instrumentTemporal(const AccessRecord &Access) {
+bool FlexFatSanitizer::instrumentTemporal(const CheckedOperand &Access) {
   Instruction *I = Access.Inst;
   IRBuilder<> B(I);
   B.SetNoSanitizeMetadata();
@@ -1476,17 +1164,12 @@ bool FlexFatSanitizer::instrumentTemporal(const AccessRecord &Access) {
     markNoSanitize(CheckBefore);
     B.SetInsertPoint(CheckBefore);
   }
-  auto Existing = Geometries.find(Access.Pointer);
-  auto Shared = AccessGeometry.find({I, Access.Pointer});
   auto Spatial = SpatialGeometry.find({I, Access.Pointer});
-  GeometryRecord G = Shared != AccessGeometry.end()     ? Shared->second
-                     : Spatial != SpatialGeometry.end() ? Spatial->second
-                     : Existing != Geometries.end()
-                         ? Existing->second
-                         : emitGeometry(B, Access.Pointer, true);
+  GeometryRecord G = Spatial != SpatialGeometry.end()
+                         ? Spatial->second
+                         : Geometries.find(Access.Pointer)->second;
   // A proven same-slot root shares geometry, never the actual pointer tag.
-  if (Shared != AccessGeometry.end() ||
-      Spatial != SpatialGeometry.end()) {
+  if (Spatial != SpatialGeometry.end()) {
     auto *Tagged = dyn_cast<PtrToIntInst>(G.Tagged);
     if (!Tagged || Tagged->getPointerOperand() != Access.Pointer)
       G.Tagged = B.CreatePtrToInt(Access.Pointer, IntptrTy);
@@ -1502,7 +1185,7 @@ bool FlexFatSanitizer::instrumentTemporal(const AccessRecord &Access) {
   markNoSanitize(Failure);
   // Keep geometry validation and tag equality in one temporal predicate.
   Failure->getParent()->getSinglePredecessor()->getTerminator()->setMetadata(
-      LLVMContext::MD_unpredictable, getInstrumentedMetadata());
+      LLVMContext::MD_unpredictable, emptyMetadata());
   B.SetInsertPoint(Failure);
   auto Reporter = M.getOrInsertFunction(
       "__flexfat_report_temporal_v3",
@@ -1515,90 +1198,10 @@ bool FlexFatSanitizer::instrumentTemporal(const AccessRecord &Access) {
     RF->addFnAttr(Attribute::Cold);
     RF->addFnAttr(Attribute::NoReturn);
   }
-  B.CreateCall(Reporter, {G.Tagged, Access.Length, B.getInt32(Access.Write),
+  B.CreateCall(Reporter, {G.Tagged, Access.Length, B.getInt32(Access.Kind == CheckKind::Write),
                           B.CreateZExt(Generation, B.getInt32Ty())});
-  I->setMetadata("flexfat.temporal", getInstrumentedMetadata());
+  I->setMetadata("flexfat.temporal", emptyMetadata());
   return true;
-}
-
-void FlexFatSanitizer::discoverAccesses(
-    Instruction *I, SmallVectorImpl<AccessRecord> &Accesses) {
-  if (!Options.hasTBI() || I->getMetadata("flexfat.temporal"))
-    return;
-  auto Add = [&](Value *Ptr, Value *Length, bool Write) {
-    SmallPtrSet<Value *, 16> Seen;
-    if (isDefinitelyNonFlexFat(Ptr, Seen))
-      return;
-    if (auto *C = dyn_cast<ConstantInt>(Length); C && C->isZero())
-      return;
-    IRBuilder<> B(I);
-    B.SetNoSanitizeMetadata();
-    Value *Converted = AccessLengths.lookup(I);
-    if (!Converted)
-      AccessLengths[I] = Converted = B.CreateZExtOrTrunc(Length, IntptrTy);
-    Accesses.push_back({I, Ptr, Converted, Write});
-  };
-  auto Scalar = [&](Value *Ptr, Type *Ty, bool Write) {
-    SmallPtrSet<Value *, 16> Seen;
-    if (isDefinitelyNonFlexFat(Ptr, Seen))
-      return;
-    IRBuilder<> B(I);
-    B.SetNoSanitizeMetadata();
-    TypeSize Size = DL.getTypeStoreSize(Ty);
-    Add(Ptr, B.CreateTypeSize(IntptrTy, Size), Write);
-  };
-  if (auto *L = dyn_cast<LoadInst>(I))
-    Scalar(L->getPointerOperand(), L->getType(), false);
-  else if (auto *S = dyn_cast<StoreInst>(I))
-    Scalar(S->getPointerOperand(), S->getValueOperand()->getType(), true);
-  else if (auto *A = dyn_cast<AtomicRMWInst>(I))
-    Scalar(A->getPointerOperand(), A->getValOperand()->getType(), true);
-  else if (auto *A = dyn_cast<AtomicCmpXchgInst>(I))
-    Scalar(A->getPointerOperand(), A->getNewValOperand()->getType(), true);
-  else if (auto *T = dyn_cast<MemTransferInst>(I)) {
-    Add(T->getDest(), T->getLength(), true);
-    Add(T->getSource(), T->getLength(), false);
-  } else if (auto *S = dyn_cast<MemSetInst>(I))
-    Add(S->getDest(), S->getLength(), true);
-}
-
-// A constant-offset access within the requested allocation remains in the
-// root's slot. Share immutable metadata geometry, but continue to observe the
-// generation at every access and use the actual pointer's tag for comparison.
-Value *FlexFatSanitizer::getContainedAllocationRoot(
-    const AccessRecord &Access) {
-  Value *Root = Access.Pointer;
-  APInt Offset(DL.getIndexTypeSizeInBits(Root->getType()), 0);
-  Root = Root->stripAndAccumulateConstantOffsets(DL, Offset, true);
-  if (!isAllocationResult(Root) || Offset.isNegative() ||
-      Offset.getActiveBits() > 64)
-    return nullptr;
-  auto Bound = getAllocationUpperBound(Root);
-  auto *Length = dyn_cast<ConstantInt>(Access.Length);
-  if (!Bound || !Length || Length->getValue().getActiveBits() > 64 ||
-      Offset.getZExtValue() > *Bound ||
-      Length->getZExtValue() > *Bound - Offset.getZExtValue())
-    return nullptr;
-  return Root;
-}
-
-void FlexFatSanitizer::prepareContainedGeometry(
-    ArrayRef<AccessRecord> Accesses, DominatorTree &DT) {
-  if (!Options.ShareContainedGeometry)
-    return;
-  for (const AccessRecord &Access : Accesses) {
-    if (AccessGeometry.count({Access.Inst, Access.Pointer}))
-      continue;
-    Value *Root = getContainedAllocationRoot(Access);
-    // Materializing geometry after an invoke can split its normal edge and
-    // invalidate the dominator tree used for the remaining accesses.
-    if (!Root || Root == Access.Pointer || isa<InvokeInst>(Root))
-      continue;
-    if (auto *Def = dyn_cast<Instruction>(Root);
-        Def && !DT.dominates(Def, Access.Inst))
-      continue;
-    AccessGeometry[{Access.Inst, Access.Pointer}] = getTemporalGeometry(Root);
-  }
 }
 
 bool FlexFatSanitizer::instrumentFunction(Function &F) {
@@ -1608,141 +1211,80 @@ bool FlexFatSanitizer::instrumentFunction(Function &F) {
   Bounds.clear();
   StoreEscapeOperands.clear();
   StoreEscapeBoundsSources.clear();
-  EscapeIRModified = false;
   RecoveredBases.clear();
   RecoveredBaseOrigins.clear();
-  SafeTableIndices.clear();
   Geometries.clear();
   BaseSizes.clear();
   AccessLengths.clear();
-  AccessGeometry.clear();
   SpatialGeometry.clear();
-  BoundsIRGeneration = 0;
+  AddedHelperIR = false;
   bool Modified = false;
-  DominatorTree DT(F);
-  SmallVector<Instruction *, 16> ToInstrument;
+  // Record every operand before inserting any instructions.
+  SmallVector<CheckedOperand, 16> Operands;
+  for (Instruction &I : instructions(F))
+    if (!I.hasMetadata(LLVMContext::MD_nosanitize))
+      collectOperands(&I, Operands);
 
-  for (auto &BB : F) {
-    for (auto &I : BB) {
-      if (I.hasMetadata(LLVMContext::MD_nosanitize))
+  SmallVector<CheckedOperand, 16> TemporalAccesses;
+  if (Options.hasTBI())
+    for (CheckedOperand Op : Operands) {
+      if (!(Op.AccessTy || Op.Length) ||
+          Op.Inst->getMetadata("flexfat.temporal") ||
+          isDefinitelyNonFlexFat(Op.Pointer))
         continue;
-      if (isa<LoadInst>(&I) || isa<StoreInst>(&I) || isa<AtomicRMWInst>(&I) ||
-          isa<AtomicCmpXchgInst>(&I))
-        ToInstrument.push_back(&I);
-      else if (isa<MemIntrinsic>(&I))
-        ToInstrument.push_back(&I);
-      else if (isa<ReturnInst>(&I) || isa<InsertValueInst>(&I) ||
-               isa<InsertElementInst>(&I) || isa<PtrToIntInst>(&I))
-        ToInstrument.push_back(&I);
-      else if (auto *CB = dyn_cast<CallBase>(&I);
-               CB && !isa<IntrinsicInst>(&I) &&
-               !(CB->getCalledFunction() &&
-                 CB->getCalledFunction()->doesNotAccessMemory()))
-        ToInstrument.push_back(&I);
+      Value *&Length = AccessLengths[Op.Inst];
+      if (!Length) {
+        IRBuilder<> B(Op.Inst);
+        B.SetNoSanitizeMetadata();
+        Length = Op.AccessTy
+                     ? B.CreateTypeSize(IntptrTy,
+                                        DL.getTypeStoreSize(Op.AccessTy))
+                     : B.CreateZExtOrTrunc(Op.Length, IntptrTy);
+      }
+      Op.Length = Length;
+      if (auto *C = dyn_cast<ConstantInt>(Length); !C || !C->isZero())
+        TemporalAccesses.push_back(Op);
     }
+  erase_if(Operands, [this](const CheckedOperand &Op) {
+    return shouldSkipInstruction(Op.Inst);
+  });
+
+  for (const CheckedOperand &Op : Operands) {
+    Value *Ptr = Op.Kind == CheckKind::StoreEscape
+                     ? getStoreEscapeOperands(Op.Pointer).first
+                     : Op.Pointer;
+    if (Ptr->getType()->isPointerTy())
+      (void)getBounds(Ptr);
   }
 
-  SmallVector<AccessRecord, 16> TemporalAccesses;
-  for (Instruction *I : ToInstrument)
-    discoverAccesses(I, TemporalAccesses);
-  llvm::erase_if(ToInstrument,
-                 [this](Instruction *I) { return shouldSkipInstruction(I); });
-
-  for (Instruction *I : ToInstrument)
-    if (!I->hasMetadata(LLVMContext::MD_nosanitize))
-      prepareBounds(I);
-
-  // Invoke provenance can split normal edges. Refresh dominance before
-  // sharing geometry for accesses proven within the same allocation.
-  DT.recalculate(F);
-  if (!Options.InternalSkipOptimizations_)
-    prepareContainedGeometry(TemporalAccesses, DT);
-  for (const AccessRecord &A : TemporalAccesses)
-    if (!AccessGeometry.count({A.Inst, A.Pointer}) &&
-        !shouldSkipInstruction(A.Inst)) {
+  for (const CheckedOperand &A : TemporalAccesses)
+    if (!shouldSkipInstruction(A.Inst)) {
       BoundsRecord B = getBounds(A.Pointer);
       if (B.Kind != BaseKind::NonFlexFat) {
         Value *Root = RecoveredBaseOrigins.lookup(B.CompanionBase);
-        Value *GeometryRoot = Root ? Root : B.CompanionBase;
-        if (isa<Instruction>(GeometryRoot) || isa<Argument>(GeometryRoot))
-          SpatialGeometry[{A.Inst, A.Pointer}] =
-              getTemporalGeometry(GeometryRoot);
+        SpatialGeometry[{A.Inst, A.Pointer}] =
+            getTemporalGeometry(Root ? Root : B.CompanionBase);
       }
     }
-  // Without a retained spatial check or an independent same-slot proof,
-  // derive temporal metadata from the actual access pointer.
-  for (const AccessRecord &A : TemporalAccesses)
-    if (!AccessGeometry.count({A.Inst, A.Pointer}) &&
-        !SpatialGeometry.count({A.Inst, A.Pointer}) &&
-        (isa<Instruction>(A.Pointer) || isa<Argument>(A.Pointer)))
+  // Without a retained spatial check, derive temporal metadata from the actual
+  // access pointer.
+  for (const CheckedOperand &A : TemporalAccesses)
+    if (!SpatialGeometry.count({A.Inst, A.Pointer}))
       (void)getTemporalGeometry(A.Pointer);
-  for (Instruction *I : ToInstrument) {
-    if (I->hasMetadata(LLVMContext::MD_nosanitize))
-      continue;
-    if (auto *LI = dyn_cast<LoadInst>(I))
-      Modified |=
-          instrumentMemoryAccess(I, LI->getPointerOperand(), LI->getType());
-    else if (auto *SI = dyn_cast<StoreInst>(I)) {
-      Modified |= instrumentMemoryAccess(I, SI->getPointerOperand(),
-                                         SI->getValueOperand()->getType());
-      if (SI->getValueOperand()->getType()->isPointerTy())
-        Modified |= instrumentPointerEscape(I, SI->getValueOperand(),
-                                            CheckKind::StoreEscape);
-    } else if (auto *RMW = dyn_cast<AtomicRMWInst>(I))
-      Modified |= instrumentMemoryAccess(I, RMW->getPointerOperand(),
-                                         RMW->getValOperand()->getType());
-    else if (auto *CmpXchg = dyn_cast<AtomicCmpXchgInst>(I))
-      Modified |=
-          instrumentMemoryAccess(I, CmpXchg->getPointerOperand(),
-                                 CmpXchg->getNewValOperand()->getType());
-    else if (auto *MS = dyn_cast<MemSetInst>(I))
-      Modified |= instrumentMemoryRange(I, MS->getDest(), MS->getLength(),
-                                        CheckKind::MemIntrinsicWrite);
-    else if (auto *MT = dyn_cast<MemTransferInst>(I)) {
-      Modified |= instrumentMemoryRange(I, MT->getDest(), MT->getLength(),
-                                        CheckKind::MemIntrinsicWrite);
-      Modified |= instrumentMemoryRange(I, MT->getSource(), MT->getLength(),
-                                        CheckKind::MemIntrinsicRead);
-    } else if (auto *RI = dyn_cast<ReturnInst>(I)) {
-      Value *V = RI->getReturnValue();
-      if (V && V->getType()->isPointerTy())
-        Modified |= instrumentPointerEscape(I, V, CheckKind::ReturnEscape);
-    } else if (auto *IV = dyn_cast<InsertValueInst>(I)) {
-      Value *V = IV->getInsertedValueOperand();
-      if (V->getType()->isPointerTy())
-        Modified |= instrumentPointerEscape(I, V, CheckKind::AggregateEscape);
-    } else if (auto *IE = dyn_cast<InsertElementInst>(I)) {
-      Value *V = IE->getOperand(1);
-      if (V->getType()->isPointerTy())
-        Modified |= instrumentPointerEscape(I, V, CheckKind::AggregateEscape);
-    } else if (auto *P2I = dyn_cast<PtrToIntInst>(I)) {
-      SmallPtrSet<Value *, 16> Seen;
-      if (doesIntEscape(P2I, Seen))
-        Modified |= instrumentPointerEscape(I, P2I->getPointerOperand(),
-                                            CheckKind::IntegerEscape);
-    } else if (auto *CB = dyn_cast<CallBase>(I)) {
-      std::optional<unsigned> Consumed = getConsumedOperandIndex(*CB);
-      SmallPtrSet<Value *, 4> CheckedArgs;
-      if (Consumed) {
-        CheckedArgs.insert(CB->getArgOperand(*Consumed));
-        Modified |= instrumentPointerEscape(I, CB->getArgOperand(*Consumed),
-                                            CheckKind::Deallocation);
-      }
-      for (unsigned ArgNo = 0; ArgNo != CB->arg_size(); ++ArgNo) {
-        Value *Arg = CB->getArgOperand(ArgNo);
-        if ((!Consumed || ArgNo != *Consumed) &&
-            Arg->getType()->isPointerTy() && CheckedArgs.insert(Arg).second)
-          Modified |= instrumentPointerEscape(I, Arg, CheckKind::CallEscape);
-      }
-    }
-  }
+  for (const CheckedOperand &Op : Operands)
+    Modified |=
+        Op.AccessTy ? instrumentMemoryAccess(Op.Inst, Op.Pointer, Op.AccessTy,
+                                             Op.Kind)
+        : Op.Length
+            ? instrumentPointerCheck(Op.Inst, Op.Pointer, 0, Op.Length, Op.Kind)
+            : instrumentPointerEscape(Op.Inst, Op.Pointer, Op.Kind);
   // A fatal spatial failure cannot continue into the temporal observation.
   // Its successful edge also proves that the companion base names this slot.
-  for (const AccessRecord &Access : TemporalAccesses)
+  for (const CheckedOperand &Access : TemporalAccesses)
     Modified |= instrumentTemporal(Access);
   if (Modified && Options.hasTBI())
     invalidateTemporalAttributes(F);
-  return Modified || BoundsIRGeneration != 0 || EscapeIRModified;
+  return Modified || AddedHelperIR;
 }
 
 bool FlexFatSanitizer::run() {
@@ -1777,33 +1319,22 @@ bool FlexFatSanitizer::run() {
               Modified |= invalidateTemporalAttributes(*CB);
 
   // Storage layouts have distinct link ABIs from each other.
-  const auto Mode = Options.TBI;
 #ifdef FLEXFAT_CUSTOM_CONFIG
-  const char *CtorName = Mode == FlexFatTBIMode::PriorByte
-                             ? "__flexfat_tbi_ctor_prior_byte_custom_v3"
-                             : "__flexfat_tbi_ctor_last_byte_custom_v2";
-  const char *ABIName = Mode == FlexFatTBIMode::PriorByte
-                            ? "__flexfat_tbi_abi_prior_byte_custom_v3"
-                            : "__flexfat_tbi_abi_last_byte_custom_v2";
+  StringRef Layout = Options.TBI == FlexFatTBIMode::PriorByte
+                         ? "prior_byte_custom_v3"
+                         : "last_byte_custom_v2";
 #else
-  const char *CtorName = Mode == FlexFatTBIMode::PriorByte
-                             ? "__flexfat_tbi_ctor_prior_byte_pow2_v3"
-                         : Mode == FlexFatTBIMode::LastByte
-                             ? "__flexfat_tbi_ctor_last_byte_pow2_v2"
-                         : Mode == FlexFatTBIMode::PackedShadow
-                             ? "__flexfat_tbi_ctor_packed_shadow_pow2_v1"
-                             : "__flexfat_tbi_ctor_v7";
-  const char *ABIName =
-      Mode == FlexFatTBIMode::PriorByte ? "__flexfat_tbi_abi_prior_byte_pow2_v3"
-      : Mode == FlexFatTBIMode::LastByte ? "__flexfat_tbi_abi_last_byte_pow2_v2"
-      : Mode == FlexFatTBIMode::PackedShadow
-          ? "__flexfat_tbi_abi_packed_shadow_pow2_v1"
-          : "__flexfat_tbi_abi_v7";
+  StringRef Layout =
+      Options.TBI == FlexFatTBIMode::PriorByte      ? "prior_byte_pow2_v3"
+      : Options.TBI == FlexFatTBIMode::LastByte     ? "last_byte_pow2_v2"
+      : Options.TBI == FlexFatTBIMode::PackedShadow ? "packed_shadow_pow2_v1"
+                                                    : "v7";
 #endif
+  std::string CtorName = ("__flexfat_tbi_ctor_" + Layout).str();
   if (Options.hasTBI() && !M.getFunction(CtorName)) {
     auto &Ctx = M.getContext();
     auto *Ty = FunctionType::get(Type::getVoidTy(Ctx), false);
-    auto ABI = M.getOrInsertFunction(ABIName, Ty);
+    auto ABI = M.getOrInsertFunction(("__flexfat_tbi_abi_" + Layout).str(), Ty);
     auto *Ctor =
         Function::Create(Ty, GlobalValue::InternalLinkage, CtorName, &M);
     IRBuilder<> B(BasicBlock::Create(Ctx, "entry", Ctor));
