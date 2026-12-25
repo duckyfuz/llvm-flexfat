@@ -2,6 +2,11 @@
 ; RUN: opt -passes='flexfat<tbi=prior-byte>,verify' -S %s | FileCheck %s
 ; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=shadow>,verify' -S %s | FileCheck %s %}
 ; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=packed-shadow>,verify' -S %s | FileCheck %s %}
+; Right-align mode emits the same checks with another reporter.
+; RUN: opt -passes='flexfat<tbi=last-byte;right-align>,verify' -S %s | sed 's/_report_oob_right_align/_report_oob/' | FileCheck %s
+; RUN: opt -passes='flexfat<tbi=prior-byte;right-align>,verify' -S %s | sed 's/_report_oob_right_align/_report_oob/' | FileCheck %s
+; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=shadow;right-align>,verify' -S %s | sed 's/_report_oob_right_align/_report_oob/' | FileCheck %s %}
+; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=packed-shadow;right-align>,verify' -S %s | sed 's/_report_oob_right_align/_report_oob/' | FileCheck %s %}
 
 target triple = "aarch64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
