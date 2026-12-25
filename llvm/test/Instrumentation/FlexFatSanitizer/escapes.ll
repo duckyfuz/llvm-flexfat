@@ -140,7 +140,7 @@ define i1 @compare_integers(ptr %p, i64 %n) {
   ret i1 %after
 }
 
-define void @foreign_minus_one() {
+define void @foreign_minus_one(ptr %p, i64 %n, i1 %failed) {
 ; SPATIAL-LABEL: @foreign_minus_one(
 ; SPATIAL: [[OOB:%.*]] = icmp uge i64 {{.*}}, [[SIZE:%.*]], !nosanitize
 ; SPATIAL: [[LIMITED:%.*]] = icmp ne i64 [[SIZE]], -1
@@ -152,6 +152,8 @@ define void @foreign_minus_one() {
 ; TBI-NOT: icmp ne i64 {{.*}}, -1
 ; TBI: call void @__flexfat_report_oob
 ; TBI: call void @sink
-  call void @sink(ptr inttoptr (i64 -1 to ptr))
+  %q = getelementptr i8, ptr %p, i64 %n
+  %r = select i1 %failed, ptr inttoptr (i64 -1 to ptr), ptr %q
+  call void @sink(ptr %r)
   ret void
 }

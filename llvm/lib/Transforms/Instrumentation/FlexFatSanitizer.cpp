@@ -65,7 +65,7 @@ enum class BaseKind {
   StaticKnown,
   /// The companion base must be recovered from the input pointer at run time.
   Dynamic,
-  /// Stack, global, null, and otherwise statically non-FlexFat pointers.
+  /// Stack, constant, and otherwise statically non-FlexFat pointers.
   NonFlexFat,
 };
 
@@ -128,7 +128,7 @@ static bool anyPointerSource(Value *Ptr, function_ref<bool(Value *)> Pred,
 
 static bool isDefinitelyNonFlexFat(Value *Ptr) {
   return !anyPointerSource(Ptr, [](Value *V) {
-    return !isa<AllocaInst, GlobalValue, ConstantPointerNull, UndefValue>(V);
+    return !isa<AllocaInst, Constant>(V);
   });
 }
 
@@ -192,7 +192,7 @@ private:
   DenseMap<Instruction *, Value *> AccessLengths;
   DenseMap<std::pair<Instruction *, Value *>, GeometryRecord> SpatialGeometry;
   GeometryRecord &getGeometry(IRBuilder<> &B, Value *Ptr);
-  GeometryRecord emitGeometry(IRBuilder<> &B, Value *Ptr, bool Temporal = true);
+  GeometryRecord emitGeometry(IRBuilder<> &B, Value *Ptr);
   void materializeTemporalGeometry(IRBuilder<> &B, GeometryRecord &G);
   GeometryRecord &getTemporalGeometry(Value *Ptr);
   // Set when bounds recovery or escape sanitization adds helper instructions,
@@ -449,7 +449,7 @@ GeometryRecord &FlexFatSanitizer::getGeometry(IRBuilder<> &B, Value *Ptr) {
   auto &G = Geometries[Ptr];
   if (G.Raw)
     return G;
-  G = emitGeometry(B, Ptr, false);
+  G = emitGeometry(B, Ptr);
   G.PrepareBefore = &*B.GetInsertPoint();
   return G;
 }
@@ -465,8 +465,7 @@ GeometryRecord &FlexFatSanitizer::getTemporalGeometry(Value *Ptr) {
   return G;
 }
 
-GeometryRecord FlexFatSanitizer::emitGeometry(IRBuilder<> &B, Value *Ptr,
-                                              bool Temporal) {
+GeometryRecord FlexFatSanitizer::emitGeometry(IRBuilder<> &B, Value *Ptr) {
   GeometryRecord G;
   G.Tagged = B.CreatePtrToInt(Ptr, IntptrTy, "flexfat.root.int");
   G.Raw = Options.hasTBI()
@@ -510,8 +509,6 @@ GeometryRecord FlexFatSanitizer::emitGeometry(IRBuilder<> &B, Value *Ptr,
     G.Base = B.CreateAnd(G.Raw, Mask, "flexfat.base.int");
   }
 #endif
-  if (Options.hasTBI() && Temporal)
-    materializeTemporalGeometry(B, G);
   return G;
 }
 
@@ -803,47 +800,6 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
         StaticUpperBound.reset();
     }
     Result.StaticUpperBound = StaticUpperBound;
-  } else if (auto *CE = dyn_cast<ConstantExpr>(Ptr)) {
-    if (CE->isCast() && CE->getOperand(0)->getType()->isPointerTy()) {
-      Result = getBounds(CE->getOperand(0));
-      Result.CheckedPointer = Ptr;
-    } else if (CE->getOpcode() == Instruction::IntToPtr) {
-      auto *AddressConstant = dyn_cast<ConstantInt>(CE->getOperand(0));
-      if (!AddressConstant) {
-        Result = makeRecord(
-            ConstantPointerNull::get(cast<PointerType>(Ptr->getType())),
-            BaseKind::Dynamic, std::nullopt);
-      } else {
-        uint64_t Address = AddressConstant->getValue()
-                               .zextOrTrunc(IntptrTy->getIntegerBitWidth())
-                               .getZExtValue();
-        uint64_t RegionIndex =
-            Address < UserAddressLimit ? Address >> RegionSizeLog : 0;
-        bool IsManaged = RegionIndex >= ManagedTableBegin &&
-                         RegionIndex < ManagedTableBegin + NumSizeClasses;
-        uint64_t AllocSize = 0;
-        if (IsManaged) {
-          uint64_t ClassIndex = RegionIndex - ManagedTableBegin;
-#ifdef FLEXFAT_CUSTOM_CONFIG
-          AllocSize = kFlexFatGenSizes[ClassIndex];
-#else
-          AllocSize = 1ULL << (ClassIndex + MinSizeLog);
-#endif
-        }
-        uint64_t BaseAddress = IsManaged ? Address - Address % AllocSize : 0;
-        Constant *Base =
-            ConstantExpr::getIntToPtr(ConstantInt::get(IntptrTy, BaseAddress),
-                                      cast<PointerType>(Ptr->getType()));
-        if (IsManaged)
-          BaseSizes[Base] = ConstantInt::get(IntptrTy, AllocSize);
-        Result = makeRecord(Base, BaseKind::Dynamic, std::nullopt);
-      }
-    } else {
-      // Unknown constant expressions use the foreign-pointer sentinel.
-      Result = makeRecord(
-          ConstantPointerNull::get(cast<PointerType>(Ptr->getType())),
-          BaseKind::Dynamic, std::nullopt);
-    }
   } else {
     // Arguments, loads, inttoptr, aggregate extraction, and unknown call
     // results follow LowFat's input-pointer rule: recover the base from the
@@ -1208,12 +1164,10 @@ bool FlexFatSanitizer::instrumentTemporal(const CheckedOperand &Access) {
     markNoSanitize(CheckBefore);
     B.SetInsertPoint(CheckBefore);
   }
-  auto Existing = Geometries.find(Access.Pointer);
   auto Spatial = SpatialGeometry.find({I, Access.Pointer});
-  GeometryRecord G = Spatial != SpatialGeometry.end() ? Spatial->second
-                     : Existing != Geometries.end()
-                         ? Existing->second
-                         : emitGeometry(B, Access.Pointer, true);
+  GeometryRecord G = Spatial != SpatialGeometry.end()
+                         ? Spatial->second
+                         : Geometries.find(Access.Pointer)->second;
   // A proven same-slot root shares geometry, never the actual pointer tag.
   if (Spatial != SpatialGeometry.end()) {
     auto *Tagged = dyn_cast<PtrToIntInst>(G.Tagged);
@@ -1308,17 +1262,14 @@ bool FlexFatSanitizer::instrumentFunction(Function &F) {
       BoundsRecord B = getBounds(A.Pointer);
       if (B.Kind != BaseKind::NonFlexFat) {
         Value *Root = RecoveredBaseOrigins.lookup(B.CompanionBase);
-        Value *GeometryRoot = Root ? Root : B.CompanionBase;
-        if (isa<Instruction>(GeometryRoot) || isa<Argument>(GeometryRoot))
-          SpatialGeometry[{A.Inst, A.Pointer}] =
-              getTemporalGeometry(GeometryRoot);
+        SpatialGeometry[{A.Inst, A.Pointer}] =
+            getTemporalGeometry(Root ? Root : B.CompanionBase);
       }
     }
   // Without a retained spatial check, derive temporal metadata from the actual
   // access pointer.
   for (const CheckedOperand &A : TemporalAccesses)
-    if (!SpatialGeometry.count({A.Inst, A.Pointer}) &&
-        (isa<Instruction>(A.Pointer) || isa<Argument>(A.Pointer)))
+    if (!SpatialGeometry.count({A.Inst, A.Pointer}))
       (void)getTemporalGeometry(A.Pointer);
   for (const CheckedOperand &Op : Operands)
     Modified |=

@@ -377,31 +377,12 @@ exception:
   ret i8 0
 }
 
-define i8 @foreign_constant() {
-; CHECK-LABEL: @foreign_constant(
-; CHECK: load i64, ptr inttoptr (i64 {{[0-9]+}} to ptr)
-; CHECK: load i8, ptr inttoptr (i64 4096 to ptr)
-  %v = load i8, ptr inttoptr (i64 4096 to ptr)
-  ret i8 %v
-}
-
-define i64 @managed_constant() {
-; CHECK-LABEL: @managed_constant(
-; CHECK-NOT: load i64
-; CHECK: icmp uge i64 {{.*}}, 15, !nosanitize
-; CHECK: call void @__flexfat_report_oob
-; CHECK: load i64, ptr inttoptr (i64 17592186044428 to ptr)
+define i64 @constant_address() {
+; CHECK-LABEL: @constant_address(
+; CHECK-NEXT: load i64, ptr inttoptr (i64 17592186044428 to ptr)
+; CHECK-NEXT: ret i64
   %v = load i64, ptr inttoptr (i64 17592186044428 to ptr)
   ret i64 %v
-}
-
-define i8 @noncanonical_constant() {
-; CHECK-LABEL: @noncanonical_constant(
-; CHECK: load i64, ptr inttoptr (i64 {{[0-9]+}} to ptr)
-; CHECK: call void @__flexfat_report_oob
-; CHECK: load i8, ptr inttoptr (i64 -281474976710655 to ptr)
-  %v = load i8, ptr inttoptr (i64 -281474976710655 to ptr)
-  ret i8 %v
 }
 
 define i8 @reloaded_spill() {
