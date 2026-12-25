@@ -375,7 +375,7 @@ void Deallocate(void *ptr) {
 #ifdef FLEXFAT_TBI_PRIOR_BYTE
     // Slot zero's prior byte lies outside the region, so the allocator never
     // hands that slot out. Reject forged frees of it.
-    if (slot_base < GetRegionStart(region) + SizeClassToSize(region))
+    if (slot_base <= GetRegionStart(region))
       state.base = slot_base;
     else
 #endif
