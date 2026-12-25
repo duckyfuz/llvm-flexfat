@@ -61,11 +61,10 @@ if(COMPILER_RT_HAS_FLEXFAT)
     RTSanitizerCommonLibc
     RTSanitizerCommonSymbolizer
     RTSanitizerCommonSymbolizerInternal)
-  # Build every runtime with and without the interior-free check. Custom aligned
-  # allocations can be interior pointers, so custom runtimes never check.
+  # Build every runtime with and without the interior-free check.
   foreach(check_suffix "" _no_interior_free)
     set(defs ${FLEXFAT_COMMON_DEFINITIONS})
-    if(NOT check_suffix AND NOT FLEXFAT_SIZES_CFG)
+    if(NOT check_suffix)
       list(APPEND defs FLEXFAT_CHECK_INTERIOR_FREE=1)
     endif()
     add_compiler_rt_runtime(clang_rt.flexfat${check_suffix}

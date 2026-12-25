@@ -1,4 +1,3 @@
-// UNSUPPORTED: custom-sizes
 // DEFINE: %{flags} =
 // DEFINE: %{check} = %clangxx_flexfat %{flags} %s -o %t && \
 // DEFINE:   not %run %t free 2>&1 | FileCheck %s --check-prefix=FREE && \
