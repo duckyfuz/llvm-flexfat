@@ -68,7 +68,7 @@ static bool InitMemoryRegions() {
     if (pthread_mutex_init(&info.mutex, nullptr))
       return false;
     info.freelist = nullptr;
-    info.freeptr = first;
+    info.firstptr = info.freeptr = first;
     info.endptr = start + kRegionSize;
     info.accessptr = PagesBase(first);
   }
@@ -168,9 +168,10 @@ void *Allocate(uptr size) {
 }
 
 // Interior-free checks need every allocation to start its slot. Without them,
-// follow lowfat_posix_memalign(): use the minimum-alignment allocation directly,
-// choose an alignment-sized slot for small objects, otherwise overallocate
-// and return an aligned interior pointer. Preserve a TBI tag while rounding.
+// follow lowfat_posix_memalign(): use the minimum-alignment allocation
+// directly, choose an alignment-sized slot for small objects, otherwise
+// overallocate and return an aligned interior pointer. Preserve a TBI tag while
+// rounding.
 void *AllocateAligned(uptr size, uptr alignment) {
   CHECK(IsPowerOfTwo(alignment));
   if (alignment <= kMinSize)

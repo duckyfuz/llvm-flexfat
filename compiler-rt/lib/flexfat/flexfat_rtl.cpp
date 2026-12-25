@@ -57,6 +57,7 @@ struct FreeBlock {
 struct RegionAllocator {
   pthread_mutex_t mutex;
   FreeBlock *freelist;
+  uptr firstptr;
   uptr freeptr;
   uptr endptr;
   uptr accessptr;
@@ -184,6 +185,17 @@ static TemporalState LoadTemporalState(uptr ptr) {
   return state;
 }
 
+// A bad free can name a slot that was never handed out, whose generation may
+// not be mapped. Leave its entry null.
+static TemporalState LoadTemporalStateForFree(uptr ptr) {
+  TemporalState state;
+  state.base = GetBase(ptr);
+  const RegionAllocator &info = region_allocators[GetRegionIndex(ptr)];
+  if (state.base >= info.firstptr && state.base < info.freeptr)
+    return LoadTemporalState(ptr);
+  return state;
+}
+
 // Reporting may allocate while symbolizing. Never hold an allocator lock here.
 static void NORETURN ReportTemporal(uptr ptr, uptr access_size, int operation,
                                     const TemporalState &state, bool slot_valid) {
@@ -208,7 +220,8 @@ static void ValidateTemporal(uptr ptr, uptr access_size, int operation) {
     return;
   if (operation >= 2 && !IsFlexFatPointer(ptr))
     return;
-  TemporalState state = LoadTemporalState(ptr);
+  TemporalState state = operation >= 2 ? LoadTemporalStateForFree(ptr)
+                                       : LoadTemporalState(ptr);
   if (!state.Matches(ptr))
     ReportTemporal(ptr, access_size, operation, state, state.entry != nullptr);
 }
@@ -372,14 +385,7 @@ void Deallocate(void *ptr) {
   {
     RegionLock lock(region_allocators[region]);
 #ifdef FLEXFAT_TEMPORAL_TBI
-#ifdef FLEXFAT_TBI_PRIOR_BYTE
-    // Slot zero's prior byte lies outside the region, so the allocator never
-    // hands that slot out. Reject forged frees of it.
-    if (slot_base < GetRegionStart(region) + SizeClassToSize(region))
-      state.base = slot_base;
-    else
-#endif
-      state = LoadTemporalState((uptr)ptr);
+    state = LoadTemporalStateForFree((uptr)ptr);
     valid = state.Matches((uptr)ptr);
 #endif
 #ifdef FLEXFAT_CHECK_INTERIOR_FREE
