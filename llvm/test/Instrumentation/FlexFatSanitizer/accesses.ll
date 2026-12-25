@@ -20,7 +20,7 @@ define i32 @load(ptr %p) {
 ; POINT: icmp uge i64 {{%[0-9]+}}, [[BOUND:%.*]], !nosanitize
 ; WHOLE: icmp ugt i64 4, [[BOUND:%.*]], !nosanitize
 ; CHECK: br i1
-; CHECK: call void @__flexfat_report_oob({{.*}}, i64 [[BOUND]], i8 0)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i64 [[BOUND]], i32 0)
 ; CHECK-NEXT: unreachable
 ; CHECK: load i32, ptr %p
   %v = load i32, ptr %p
@@ -29,7 +29,7 @@ define i32 @load(ptr %p) {
 
 define void @store(ptr %p, i32 %v) {
 ; CHECK-LABEL: @store(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 1)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i32 %v, ptr %p
   store i32 %v, ptr %p
   ret void
@@ -37,7 +37,7 @@ define void @store(ptr %p, i32 %v) {
 
 define i32 @volatile_load(ptr %p) {
 ; CHECK-LABEL: @volatile_load(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 0)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load volatile i32, ptr %p
   %v = load volatile i32, ptr %p
   ret i32 %v
@@ -45,7 +45,7 @@ define i32 @volatile_load(ptr %p) {
 
 define i32 @atomicrmw(ptr %p) {
 ; CHECK-LABEL: @atomicrmw(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 1)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: atomicrmw add ptr %p
   %v = atomicrmw add ptr %p, i32 1 monotonic
   ret i32 %v
@@ -53,7 +53,7 @@ define i32 @atomicrmw(ptr %p) {
 
 define { i32, i1 } @cmpxchg(ptr %p) {
 ; CHECK-LABEL: @cmpxchg(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 1)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: cmpxchg ptr %p
   %v = cmpxchg ptr %p, i32 0, i32 1 monotonic monotonic
   ret { i32, i1 } %v
@@ -61,7 +61,7 @@ define { i32, i1 } @cmpxchg(ptr %p) {
 
 define <4 x i32> @vector_load(ptr %p) {
 ; CHECK-LABEL: @vector_load(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 0)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load <4 x i32>, ptr %p
   %v = load <4 x i32>, ptr %p
   ret <4 x i32> %v
@@ -70,7 +70,7 @@ define <4 x i32> @vector_load(ptr %p) {
 define <vscale x 4 x i32> @scalable_load(ptr %p) {
 ; CHECK-LABEL: @scalable_load(
 ; CHECK: call i64 @llvm.vscale.i64()
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 0)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load <vscale x 4 x i32>, ptr %p
   %v = load <vscale x 4 x i32>, ptr %p
   ret <vscale x 4 x i32> %v
@@ -80,9 +80,9 @@ define void @memcpy(ptr %dst, ptr %src, i64 %n) {
 ; CHECK-LABEL: @memcpy(
 ; CHECK: icmp ne i64 %n, 0
 ; CHECK: icmp ugt i64 %n,
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 1)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: icmp ugt i64 %n,
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 0)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: call void @llvm.memcpy
   call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %src, i64 %n, i1 false)
   ret void
@@ -90,8 +90,8 @@ define void @memcpy(ptr %dst, ptr %src, i64 %n) {
 
 define void @memmove(ptr %dst, ptr %src, i64 %n) {
 ; CHECK-LABEL: @memmove(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 1)
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 0)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: call void @llvm.memmove
   call void @llvm.memmove.p0.p0.i64(ptr %dst, ptr %src, i64 %n, i1 false)
   ret void
@@ -99,7 +99,7 @@ define void @memmove(ptr %dst, ptr %src, i64 %n) {
 
 define void @memset(ptr %dst, i64 %n) {
 ; CHECK-LABEL: @memset(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 1)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: call void @llvm.memset
   call void @llvm.memset.p0.i64(ptr %dst, i8 0, i64 %n, i1 false)
   ret void
@@ -115,7 +115,7 @@ define void @empty_memset(ptr %dst) {
 
 define i8 @one_past_end() {
 ; CHECK-LABEL: @one_past_end(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 0)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load volatile i8, ptr %end
   %p = call ptr @malloc(i64 16)
   %end = getelementptr i8, ptr %p, i64 16

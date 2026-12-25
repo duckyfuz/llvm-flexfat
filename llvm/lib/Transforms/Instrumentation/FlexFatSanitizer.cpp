@@ -295,10 +295,11 @@ private:
 FunctionCallee FlexFatSanitizer::getReportOobFn() {
   if (!ReportOobFn) {
     Type *VoidTy = Type::getVoidTy(M.getContext());
-    Type *I8Ty = Type::getInt8Ty(M.getContext());
+    Type *I32Ty = Type::getInt32Ty(M.getContext());
     ReportOobFn = M.getOrInsertFunction(
         "__flexfat_report_oob",
-        FunctionType::get(VoidTy, {IntptrTy, IntptrTy, IntptrTy, I8Ty}, false));
+        FunctionType::get(VoidTy, {IntptrTy, IntptrTy, IntptrTy, I32Ty},
+                          false));
     if (auto *F = dyn_cast<Function>(ReportOobFn.getCallee())) {
       F->addFnAttr(Attribute::NoReturn);
       // inaccessibleMemOnly: prevents the branch from being eliminated
@@ -382,8 +383,7 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
   markNoSanitize(OobTerm);
   IRBuilder<> OobIRB(OobTerm);
   OobIRB.SetNoSanitizeMetadata();
-  Type *I8Ty = Type::getInt8Ty(M.getContext());
-  Value *IsWriteVal = ConstantInt::get(I8Ty, Kind == CheckKind::Write);
+  Value *IsWriteVal = OobIRB.getInt32(Kind == CheckKind::Write);
   OobIRB.CreateCall(getReportOobFn(), {PtrInt, Base, AccessBound, IsWriteVal});
 }
 

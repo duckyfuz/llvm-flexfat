@@ -40,4 +40,13 @@
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-recover=flexfat -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=RECOVER
 // RECOVER: unsupported argument 'flexfat' to option '-fsanitize-recover='
 
+// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat,address -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=CONFLICT -DOTHER=address
+// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat,hwaddress -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=CONFLICT -DOTHER=hwaddress
+// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat,leak -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=CONFLICT -DOTHER=leak
+// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat,memory -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=CONFLICT -DOTHER=memory
+// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat,scudo -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=CONFLICT -DOTHER=scudo
+// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat,thread -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=CONFLICT -DOTHER=thread
+// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat,type -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=CONFLICT -DOTHER=type
+// CONFLICT: invalid argument '-fsanitize=flexfat' not allowed with '-fsanitize=[[OTHER]]'
+
 int main(void) { return 0; }

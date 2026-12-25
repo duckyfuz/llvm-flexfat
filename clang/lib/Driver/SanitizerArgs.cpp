@@ -676,7 +676,9 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
                          SanitizerKind::Memory),
       std::make_pair(SanitizerKind::FlexFat,
                      SanitizerKind::Address | SanitizerKind::HWAddress |
-                         SanitizerKind::Memory)};
+                         SanitizerKind::Leak | SanitizerKind::Memory |
+                         SanitizerKind::Scudo | SanitizerKind::Thread |
+                         SanitizerKind::Type)};
 
   // Enable toolchain specific default sanitizers if not explicitly disabled.
   SanitizerMask Default = TC.getDefaultSanitizers() & ~AllRemove;

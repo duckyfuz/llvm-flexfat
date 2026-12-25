@@ -13,6 +13,9 @@ static void allocateBeforeRuntime() {
   void *aligned;
   assert(!posix_memalign(&aligned, 64, 16));
   free(aligned);
+  char *copy = strdup("early");
+  assert(!strcmp(copy, "early"));
+  free(copy);
 }
 
 __attribute__((section(".preinit_array"),

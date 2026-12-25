@@ -15,7 +15,7 @@ declare void @sink(ptr)
 define void @call(i64 %n) {
 ; CHECK-LABEL: @call(
 ; CHECK: icmp uge i64
-; CHECK: call void @__flexfat_report_oob({{.*}}, i8 0)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: call void @sink
   %p = call ptr @malloc(i64 16)
   %q = getelementptr i8, ptr %p, i64 %n

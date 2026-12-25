@@ -150,9 +150,7 @@ INTERCEPTOR(int, posix_memalign, void **memptr, uptr alignment, uptr size) {
     *memptr = DlsymAlloc::Allocate(size, alignment);
     return 0;
   }
-#ifdef FLEXFAT_TEMPORAL_TBI
-  __flexfat_check_temporal((uptr)memptr, sizeof(*memptr), 1);
-#endif
+  check_bounds(memptr, sizeof(*memptr), 1);
   if (void *ptr = __flexfat::AllocateAligned(size, alignment)) {
     *memptr = ptr;
     return 0;
@@ -191,10 +189,7 @@ INTERCEPTOR(void *, pvalloc, uptr size) {
 
 static char *DuplicateString(const char *src, uptr requested_limit,
                              bool bounded) {
-#ifdef FLEXFAT_TEMPORAL_TBI
-  if (!bounded || requested_limit)
-    __flexfat_check_temporal((uptr)src, 1, 0);
-#endif
+  check_bounds(src, bounded ? Min(requested_limit, uptr(1)) : 1, 0);
   uptr scan_limit = requested_limit;
   bool managed = __flexfat::IsFlexFatPointer((uptr)src);
   if (managed) {
