@@ -339,8 +339,8 @@ static void InitSpatialTables() {
 
 #ifdef FLEXFAT_CHECK_INTERIOR_FREE
 void CheckInteriorFree(uptr ptr, const char *operation) {
-  // Every POW2 allocation starts its slot, including aligned ones: the slot is
-  // at least as large as the alignment.
+  // Every allocation starts its slot, including aligned ones: see
+  // AllocateAligned().
   if (!IsFlexFatPointer(ptr) || Untag(ptr) == GetBase(ptr))
     return;
   Printf("FLEXFAT ERROR: interior free\n"
@@ -361,8 +361,8 @@ void Deallocate(void *ptr) {
   CHECK(IsFlexFatPointer(addr));
 
   uptr region = GetRegionIndex(addr);
-  // Aligned allocation can return an interior pointer, as in LowFat.
-  // The free list always receives the recovered slot base.
+  // Without interior-free checks, aligned allocation can return an interior
+  // pointer, as in LowFat. The free list always receives the slot base.
   uptr slot_base = GetBase(addr);
 
 #ifdef FLEXFAT_TEMPORAL_TBI
@@ -382,6 +382,9 @@ void Deallocate(void *ptr) {
       state = LoadTemporalState((uptr)ptr);
     valid = state.Matches((uptr)ptr);
 #endif
+#ifdef FLEXFAT_CHECK_INTERIOR_FREE
+    valid = valid && addr == slot_base;
+#endif
     if (valid) {
 #ifdef FLEXFAT_TEMPORAL_TBI
       *state.entry = u8(state.generation + 1);
@@ -393,10 +396,13 @@ void Deallocate(void *ptr) {
       region_allocators[region].freelist = block;
     }
   }
+  if (!valid) {
 #ifdef FLEXFAT_TEMPORAL_TBI
-  if (!valid)
-    ReportTemporal((uptr)ptr, 0, 2, state, state.entry != nullptr);
+    if (!state.Matches((uptr)ptr))
+      ReportTemporal((uptr)ptr, 0, 2, state, state.entry != nullptr);
 #endif
+    CheckInteriorFree((uptr)ptr, "free");
+  }
 }
 
 } // namespace __flexfat
