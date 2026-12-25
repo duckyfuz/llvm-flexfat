@@ -2,7 +2,6 @@
 // RUN: %if x86-registered-target %{ %clang_cc1 -std=c++17 -triple x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -O2 -emit-llvm -o - %s | FileCheck %s --check-prefixes=CHECK,RIGHT %}
 // RUN: %if x86-registered-target %{ %clang_cc1 -std=c++17 -triple x86_64-linux-gnu -fsanitize=flexfat -O0 -emit-llvm -o - %s | FileCheck %s --check-prefixes=CHECK,DEFAULT %}
 // RUN: %if x86-registered-target %{ %clang_cc1 -std=c++17 -triple x86_64-linux-gnu -fsanitize=flexfat -O2 -emit-llvm -o - %s | FileCheck %s --check-prefixes=CHECK,DEFAULT %}
-// RUN: %if aarch64-registered-target %{ %clang_cc1 -std=c++17 -triple aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -O0 -emit-llvm -o - %s | FileCheck %s --check-prefixes=CHECK,RIGHT %}
 
 // In right-align mode the result of operator new has only the alignment of its
 // type. The macro and the selected operator are the same in both modes.

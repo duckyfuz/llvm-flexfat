@@ -1,3 +1,4 @@
+// UNSUPPORTED: aarch64-target-arch
 // RUN: %clangxx_flexfat -c %s -o %t.o
 // RUN: %clangxx_flexfat %t.o -o %t && %run %t
 // RUN: %if right-align %{ not %clangxx_flexfat -fno-sanitize-flexfat-right-align %t.o -o %t.default 2>&1 | FileCheck %s --check-prefix=RIGHT-ALIGN %}

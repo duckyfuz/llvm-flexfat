@@ -28,6 +28,10 @@
 #error "FlexFat TBI packed-shadow storage requires a POW2 build"
 #endif
 
+#if defined(FLEXFAT_RIGHT_ALIGN) && defined(__aarch64__)
+#error "FlexFat right-align mode does not support AArch64"
+#endif
+
 
 #include "sanitizer_common/sanitizer_internal_defs.h"
 

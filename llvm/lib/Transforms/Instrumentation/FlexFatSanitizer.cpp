@@ -170,6 +170,9 @@ public:
          M.getTargetTriple().getEnvironment() == Triple::GNUILP32 ||
          !DL.isLittleEndian() || DL.getPointerSizeInBits() != 64))
       report_fatal_error("FlexFat TBI requires little-endian Linux AArch64 with 64-bit pointers");
+    // Misaligned heap atomics fault on AArch64. See Clang's SanitizerArgs.cpp.
+    if (Options.RightAlign && M.getTargetTriple().isAArch64())
+      report_fatal_error("FlexFat right-align mode does not support AArch64");
   }
 
   bool run();

@@ -2,7 +2,6 @@
 // RUN: %if x86-registered-target %{ %clang_cc1 -std=c++17 -triple x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -O2 -emit-llvm -o - %s | FileCheck %s --implicit-check-not='align 64' --implicit-check-not='"align"(' --implicit-check-not=allocalign %}
 // RUN: %if x86-registered-target %{ %clang_cc1 -std=c++17 -triple x86_64-linux-gnu -fsanitize=flexfat -O0 -emit-llvm -o - %s | FileCheck %s --check-prefixes=CHECK,DEFAULT %}
 // RUN: %if x86-registered-target %{ %clang_cc1 -std=c++17 -triple x86_64-linux-gnu -fsanitize=flexfat -O2 -emit-llvm -o - %s | FileCheck %s --check-prefixes=CHECK,DEFAULT,DEFAULT-O2 %}
-// RUN: %if aarch64-registered-target %{ %clang_cc1 -std=c++17 -triple aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -O2 -emit-llvm -o - %s | FileCheck %s --implicit-check-not='align 64' --implicit-check-not='"align"(' --implicit-check-not=allocalign %}
 
 // In right-align mode the compiler must not assume that an allocation has the
 // requested alignment. Clang assumes it for alloc_align functions and aligned

@@ -1,15 +1,11 @@
-; RUN: opt -passes='flexfat<right-align>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,OFF,%if flexfat-custom-config %{CUSTOM%} %else %{POW2%} --implicit-check-not='@__flexfat_report_oob(' --implicit-check-not=__flexfat_tbi --implicit-check-not=llvm.global_ctors
-; RUN: opt -passes='flexfat<whole-access;right-align>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,OFF --implicit-check-not='@__flexfat_report_oob('
-; RUN: opt -passes='flexfat<tbi=last-byte;right-align>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,TBI,LAST --implicit-check-not='@__flexfat_report_oob('
-; RUN: opt -passes='flexfat<right-align;tbi=prior-byte>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,TBI,PRIOR --implicit-check-not='@__flexfat_report_oob('
-; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=shadow;right-align>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,TBI,SHADOW --implicit-check-not='@__flexfat_report_oob(' %}
-; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=packed-shadow;right-align>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,TBI,PACKED --implicit-check-not='@__flexfat_report_oob(' %}
+; RUN: opt -passes='flexfat<right-align>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,%if flexfat-custom-config %{CUSTOM%} %else %{POW2%} --implicit-check-not='@__flexfat_report_oob(' --implicit-check-not=__flexfat_tbi --implicit-check-not=llvm.global_ctors
+; RUN: opt -passes='flexfat<whole-access;right-align>,verify' -S %s | FileCheck %s --implicit-check-not='@__flexfat_report_oob('
 
 ; Without the option the allocation result is the base, and the reporter is the
 ; default one.
 ; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefix=DEFAULT --implicit-check-not=right_align
 
-target triple = "aarch64-unknown-linux-gnu"
+target triple = "x86_64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 
 declare ptr @malloc(i64)
@@ -37,16 +33,11 @@ define i8 @malloc_result(i64 %offset) {
 ; CUSTOM: %flexfat.base.int = mul i64 %flexfat.slot,
 ; CHECK: %flexfat.base = inttoptr i64 %flexfat.base.int to ptr
 ; CHECK: %q = getelementptr i8, ptr %p, i64 %offset
-; OFF: [[POINTER:%.*]] = ptrtoint ptr %q to i64
-; OFF-NEXT: [[BASE:%.*]] = ptrtoint ptr %flexfat.base to i64
-; TBI: [[TAGGED:%.*]] = ptrtoint ptr %q to i64
-; TBI-NEXT: [[POINTER:%.*]] = and i64 [[TAGGED]], 72057594037927935
-; TBI-NEXT: [[TAGGED_BASE:%.*]] = ptrtoint ptr %flexfat.base to i64
-; TBI-NEXT: [[BASE:%.*]] = and i64 [[TAGGED_BASE]], 72057594037927935
+; CHECK: [[POINTER:%.*]] = ptrtoint ptr %q to i64
+; CHECK-NEXT: [[BASE:%.*]] = ptrtoint ptr %flexfat.base to i64
 ; CHECK: sub i64 [[POINTER]], [[BASE]]
 ; CHECK: call void @__flexfat_report_oob_right_align(i64 [[POINTER]], i64 [[BASE]], i64 {{.*}}, i32 0)
 ; CHECK-NEXT: unreachable
-; TBI: %flexfat.generation = load i8, ptr %flexfat.metadata
 ; CHECK: %value = load i8, ptr %q
 ; DEFAULT-LABEL: @malloc_result(
 ; DEFAULT: %p = call ptr @malloc(i64 64)
@@ -227,10 +218,5 @@ define void @static_bounds() {
   ret void
 }
 
-; OFF: declare void @__flexfat_report_oob_right_align(i64, i64, i64, i32) #[[ATTRIBUTES:[0-9]+]]
-; OFF: attributes #[[ATTRIBUTES]] = { noreturn memory(inaccessiblemem: readwrite) }
-
-; LAST: call void @__flexfat_tbi_abi_last_byte_{{pow2|custom}}_v2()
-; PRIOR: call void @__flexfat_tbi_abi_prior_byte_{{pow2|custom}}_v3()
-; SHADOW: call void @__flexfat_tbi_abi_v7()
-; PACKED: call void @__flexfat_tbi_abi_packed_shadow_pow2_v1()
+; CHECK: declare void @__flexfat_report_oob_right_align(i64, i64, i64, i32) #[[ATTRIBUTES:[0-9]+]]
+; CHECK: attributes #[[ATTRIBUTES]] = { noreturn memory(inaccessiblemem: readwrite) }

@@ -722,6 +722,13 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
          Args.getLastArgValue(options::OPT_mabi_EQ) == "ilp32"))
       D.Diag(diag::err_drv_unsupported_opt_for_target)
           << FlexFatModeArg->getAsString(Args) << Triple.str();
+    // AArch64 atomics need aligned addresses, but right-align mode could return
+    // misaligned ones. Even an empty main crashes: before it runs,
+    // __register_frame_info makes libgcc_s malloc a tree node and use the
+    // atomic lock inside it, which raises SIGBUS.
+    if (FlexFatRightAlign && Triple.isAArch64())
+      D.Diag(diag::err_drv_unsupported_opt_for_target)
+          << "-fsanitize-flexfat-right-align" << Triple.str();
   }
 
   // We disable the vptr sanitizer if it was enabled by group expansion but RTTI

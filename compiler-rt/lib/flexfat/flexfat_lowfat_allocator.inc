@@ -125,7 +125,6 @@ void *Allocate(uptr size) {
   if (index >= kNumSizeClasses)
     return nullptr;
   uptr alloc_size = SizeClassToSize(index);
-  uptr offset = kRightAlign ? UsableClassSize(alloc_size) - size : 0;
   // The part of the slot to unprotect. A right-aligned object needs the slot's
   // end, and the free list needs its base.
   uptr accessible = kRightAlign ? alloc_size : size;
@@ -161,9 +160,11 @@ void *Allocate(uptr size) {
     uptr recovered_base;
     auto *entry = TemporalEntry(base, recovered_base);
     CHECK(entry);
-    return reinterpret_cast<void *>(TagPointer(base + offset, *entry));
+    return reinterpret_cast<void *>(TagPointer(base, *entry));
 #else
-    return reinterpret_cast<void *>(base + offset);
+    if (kRightAlign)
+      base += UsableClassSize(alloc_size) - size;
+    return reinterpret_cast<void *>(base);
 #endif
   }
 }
