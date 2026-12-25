@@ -104,7 +104,9 @@ INTERCEPTOR(void *, realloc, void *ptr, uptr size) {
 #ifdef FLEXFAT_TEMPORAL_TBI
   __flexfat_check_temporal((uptr)ptr, 0, 3);
 #endif
+#ifdef FLEXFAT_CHECK_INTERIOR_FREE
   __flexfat::CheckInteriorFree((uptr)ptr, "realloc");
+#endif
 
   // Preserve LowFat's zero-size policy: allocate a new minimum-sized object
   // and leave the old object untouched.

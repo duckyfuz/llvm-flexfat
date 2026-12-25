@@ -407,7 +407,9 @@ void Deallocate(void *ptr) {
     if (!state.Matches((uptr)ptr))
       ReportTemporal((uptr)ptr, 0, 2, state, state.entry != nullptr);
 #endif
+#ifdef FLEXFAT_CHECK_INTERIOR_FREE
     CheckInteriorFree((uptr)ptr, "free");
+#endif
   }
 }
 

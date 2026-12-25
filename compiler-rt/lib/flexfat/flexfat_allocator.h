@@ -47,11 +47,7 @@ void MakeAllocationAccessible(uptr ptr);
 void Deallocate(void *ptr);
 
 // Report a managed pointer that does not start its slot.
-#ifdef FLEXFAT_CHECK_INTERIOR_FREE
 void CheckInteriorFree(uptr ptr, const char *operation);
-#else
-inline void CheckInteriorFree(uptr, const char *) {}
-#endif
 
 // Initialize interceptors (called from __flexfat_init).
 void InitializeInterceptors();
