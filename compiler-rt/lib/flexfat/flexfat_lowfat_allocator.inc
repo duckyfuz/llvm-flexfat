@@ -68,7 +68,7 @@ static bool InitMemoryRegions() {
     if (pthread_mutex_init(&info.mutex, nullptr))
       return false;
     info.freelist = nullptr;
-    info.firstptr = info.freeptr = first;
+    info.freeptr = first;
     info.endptr = start + kRegionSize;
     info.accessptr = PagesBase(first);
   }
