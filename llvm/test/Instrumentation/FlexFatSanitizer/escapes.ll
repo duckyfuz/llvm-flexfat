@@ -6,11 +6,8 @@ target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 
 declare ptr @malloc(i64)
 declare void @free(ptr)
-declare ptr @realloc(ptr, i64)
-declare void @_ZdlPv(ptr)
-declare void @custom_free(ptr allocptr, ptr) allockind("free")
-declare ptr @custom_realloc(ptr, ptr allocptr, i64) allockind("realloc") allocsize(2)
 declare void @sink(ptr)
+declare void @sink2(ptr, ptr)
 
 define void @call(i64 %n) {
 ; CHECK-LABEL: @call(
@@ -83,58 +80,14 @@ define void @free_derived(i64 %n) {
   ret void
 }
 
-define void @realloc_derived(i64 %n) {
-; CHECK-LABEL: @realloc_derived(
-; CHECK: call void @__flexfat_report_oob
-; CHECK: call ptr @realloc
-  %p = call ptr @malloc(i64 16)
-  %q = getelementptr i8, ptr %p, i64 %n
-  %r = call ptr @realloc(ptr %q, i64 32)
-  ret void
-}
-
-define void @delete_derived(i64 %n) {
-; CHECK-LABEL: @delete_derived(
-; CHECK: call void @__flexfat_report_oob
-; CHECK: call void @_ZdlPv
-  %p = call ptr @malloc(i64 16)
-  %q = getelementptr i8, ptr %p, i64 %n
-  call void @_ZdlPv(ptr %q)
-  ret void
-}
-
-define void @custom_free_both_operands(i64 %n, ptr %other) {
-; CHECK-LABEL: @custom_free_both_operands(
-; CHECK: call void @__flexfat_report_oob
-; CHECK: call void @__flexfat_report_oob
-; CHECK: call void @custom_free
-  %p = call ptr @malloc(i64 16)
-  %q = getelementptr i8, ptr %p, i64 %n
-  %r = getelementptr i8, ptr %other, i64 %n
-  call void @custom_free(ptr %q, ptr %r)
-  ret void
-}
-
-define void @custom_free_same_operand(i64 %n) {
-; CHECK-LABEL: @custom_free_same_operand(
+define void @repeated_operand(i64 %n) {
+; CHECK-LABEL: @repeated_operand(
 ; CHECK-COUNT-1: call void @__flexfat_report_oob
 ; CHECK-NOT: call void @__flexfat_report_oob
-; CHECK: call void @custom_free
+; CHECK: call void @sink2
   %p = call ptr @malloc(i64 16)
   %q = getelementptr i8, ptr %p, i64 %n
-  call void @custom_free(ptr %q, ptr %q)
-  ret void
-}
-
-define void @custom_realloc_both_operands(i64 %n, ptr %other) {
-; CHECK-LABEL: @custom_realloc_both_operands(
-; CHECK: call void @__flexfat_report_oob
-; CHECK: call void @__flexfat_report_oob
-; CHECK: call ptr @custom_realloc
-  %p = call ptr @malloc(i64 16)
-  %q = getelementptr i8, ptr %p, i64 %n
-  %r = getelementptr i8, ptr %other, i64 %n
-  %new = call ptr @custom_realloc(ptr %r, ptr %q, i64 32)
+  call void @sink2(ptr %q, ptr %q)
   ret void
 }
 
@@ -158,41 +111,12 @@ define void @beyond_one_past_end() {
   ret void
 }
 
-define void @free_one_past_end() {
-; CHECK-LABEL: @free_one_past_end(
-; CHECK: call void @__flexfat_report_oob
-; CHECK: call void @free
-  %p = call ptr @malloc(i64 16)
-  %q = getelementptr i8, ptr %p, i64 16
-  call void @free(ptr %q)
-  ret void
-}
-
-define void @realloc_one_past_end() {
-; CHECK-LABEL: @realloc_one_past_end(
-; CHECK: call void @__flexfat_report_oob
-; CHECK: call ptr @realloc
-  %p = call ptr @malloc(i64 16)
-  %q = getelementptr i8, ptr %p, i64 16
-  %r = call ptr @realloc(ptr %q, i64 32)
-  ret void
-}
-
 define void @free_allocation() {
 ; CHECK-LABEL: @free_allocation(
 ; CHECK-NOT: call void @__flexfat_report_oob
 ; CHECK: call void @free
   %p = call ptr @malloc(i64 16)
   call void @free(ptr %p)
-  ret void
-}
-
-define void @realloc_allocation() {
-; CHECK-LABEL: @realloc_allocation(
-; CHECK-NOT: call void @__flexfat_report_oob
-; CHECK: call ptr @realloc
-  %p = call ptr @malloc(i64 16)
-  %r = call ptr @realloc(ptr %p, i64 32)
   ret void
 }
 

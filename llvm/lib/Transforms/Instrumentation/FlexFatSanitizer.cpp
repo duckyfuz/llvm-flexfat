@@ -58,8 +58,6 @@ static bool invalidateTemporalAttributes(Callable &C) {
   return Before != C.getAttributes();
 }
 
-// A consumed (freed or reallocated) pointer must name its object, so it is
-// checked like a zero-width read rather than an escape.
 enum class CheckKind { Read, Write, Escape, StoreEscape };
 
 enum class BaseKind {
@@ -241,7 +239,6 @@ private:
   Value *getSafeTableIndex(IRBuilder<> &IRB, Value *PtrInt);
   Value *getBaseSize(IRBuilder<> &B, Value *Base, Value *BaseInt);
   bool doesIntEscape(Value *V, SmallPtrSetImpl<Value *> &Seen) const;
-  std::optional<unsigned> getConsumedOperandIndex(const CallBase &CB) const;
   static bool isEscapeCheck(CheckKind Kind) {
     return Kind == CheckKind::Escape || Kind == CheckKind::StoreEscape;
   }
@@ -874,53 +871,6 @@ bool FlexFatSanitizer::doesIntEscape(Value *V,
   return false;
 }
 
-std::optional<unsigned>
-FlexFatSanitizer::getConsumedOperandIndex(const CallBase &CB) const {
-  auto findOperand = [&](Value *Consumed) -> std::optional<unsigned> {
-    if (!Consumed)
-      return std::nullopt;
-
-    // Allocation attributes precisely identify the consumed parameter, even
-    // when the same SSA value is also passed in another argument position.
-    for (unsigned I = 0; I != CB.arg_size(); ++I)
-      if (CB.paramHasAttr(I, Attribute::AllocatedPointer) &&
-          CB.getArgOperand(I) == Consumed)
-        return I;
-    for (unsigned I = 0; I != CB.arg_size(); ++I)
-      if (CB.getArgOperand(I) == Consumed)
-        return I;
-    return std::nullopt;
-  };
-
-  if (std::optional<unsigned> Freed = findOperand(getFreedOperand(&CB, &TLI)))
-    return Freed;
-  if (std::optional<unsigned> Reallocated =
-          findOperand(getReallocatedOperand(&CB)))
-    return Reallocated;
-
-  // Ordinary free/realloc-family declarations may be described by TLI rather
-  // than LLVM allocation attributes.  All supported library variants consume
-  // their first operand.
-  const Function *Callee = CB.getCalledFunction();
-  LibFunc TLIFn;
-  if (!CB.isNoBuiltin() && Callee && TLI.getLibFunc(*Callee, TLIFn) &&
-      TLI.has(TLIFn)) {
-    switch (TLIFn) {
-    case LibFunc_free:
-    case LibFunc_vec_free:
-    case LibFunc_realloc:
-    case LibFunc_reallocf:
-    case LibFunc_reallocarray:
-      if (CB.arg_size() && CB.getArgOperand(0)->getType()->isPointerTy())
-        return 0;
-      break;
-    default:
-      break;
-    }
-  }
-  return std::nullopt;
-}
-
 bool FlexFatSanitizer::instrumentPointerCheck(Instruction *I, Value *Ptr,
                                               uint64_t FixedAccessSize,
                                               Value *DynAccessSize,
@@ -1238,11 +1188,6 @@ void FlexFatSanitizer::collectOperands(
              !(CB->getCalledFunction() &&
                CB->getCalledFunction()->doesNotAccessMemory())) {
     SmallPtrSet<Value *, 4> CheckedArgs;
-    if (std::optional<unsigned> Consumed = getConsumedOperandIndex(*CB)) {
-      Value *Arg = CB->getArgOperand(*Consumed);
-      CheckedArgs.insert(Arg);
-      Escape(Arg, CheckKind::Read);
-    }
     for (Value *Arg : CB->args())
       if (CheckedArgs.insert(Arg).second)
         Escape(Arg);
