@@ -17,6 +17,8 @@ class Module;
 struct FlexFatSanitizerOptions {
   FlexFatTBIMode TBI = FlexFatTBIMode::Off;
   bool CheckWholeAccess = false;
+  /// The runtime places objects at the end of their slot.
+  bool RightAlign = false;
 
   bool hasTBI() const { return TBI != FlexFatTBIMode::Off; }
 

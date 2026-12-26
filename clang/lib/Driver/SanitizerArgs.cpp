@@ -702,14 +702,22 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
       D.Diag(diag::err_drv_unsupported_option_argument)
           << FlexFatModeArg->getSpelling() << FlexFatModeArg->getValue();
   }
+  FlexFatRightAlign =
+      Args.hasFlag(options::OPT_fsanitize_flexfat_right_align,
+                   options::OPT_fno_sanitize_flexfat_right_align, false);
+  // Right-aligned objects start inside their slot, so interior frees cannot be
+  // told apart from valid ones.
   FlexFatCheckInteriorFree =
       Args.hasFlag(options::OPT_fsanitize_flexfat_check_interior_free,
-                   options::OPT_fno_sanitize_flexfat_check_interior_free, true);
+                   options::OPT_fno_sanitize_flexfat_check_interior_free,
+                   !FlexFatRightAlign);
   if (DiagnoseErrors) {
     for (const Arg *A : Args.filtered(
              options::OPT_sanitize_flexfat_tbi_EQ,
              options::OPT_fsanitize_flexfat_check_whole_access,
              options::OPT_fno_sanitize_flexfat_check_whole_access,
+             options::OPT_fsanitize_flexfat_right_align,
+             options::OPT_fno_sanitize_flexfat_right_align,
              options::OPT_fsanitize_flexfat_check_interior_free,
              options::OPT_fno_sanitize_flexfat_check_interior_free)) {
       if (!(Kinds & SanitizerKind::FlexFat))
@@ -722,6 +730,17 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
          Args.getLastArgValue(options::OPT_mabi_EQ) == "ilp32"))
       D.Diag(diag::err_drv_unsupported_opt_for_target)
           << FlexFatModeArg->getAsString(Args) << Triple.str();
+    // AArch64 atomics need aligned addresses, but right-align mode could return
+    // misaligned ones. Even an empty main crashes: before it runs,
+    // __register_frame_info makes libgcc_s malloc a tree node and use the
+    // atomic lock inside it, which raises SIGBUS.
+    if (FlexFatRightAlign && Triple.isAArch64())
+      D.Diag(diag::err_drv_unsupported_opt_for_target)
+          << "-fsanitize-flexfat-right-align" << Triple.str();
+    if (FlexFatRightAlign && FlexFatCheckInteriorFree)
+      D.Diag(diag::err_drv_argument_not_allowed_with)
+          << "-fsanitize-flexfat-check-interior-free"
+          << "-fsanitize-flexfat-right-align";
   }
 
   // We disable the vptr sanitizer if it was enabled by group expansion but RTTI
@@ -1355,6 +1374,10 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
   if (const Arg *A = Args.getLastArg(
           options::OPT_fsanitize_flexfat_check_whole_access,
           options::OPT_fno_sanitize_flexfat_check_whole_access))
+    A->render(Args, CmdArgs);
+  if (const Arg *A =
+          Args.getLastArg(options::OPT_fsanitize_flexfat_right_align,
+                          options::OPT_fno_sanitize_flexfat_right_align))
     A->render(Args, CmdArgs);
 
   // Translate available CoverageFeatures to corresponding clang-cc1 flags.

@@ -26,4 +26,9 @@
 ; RUN: opt -passes='flexfat<tbi=last-byte>,flexfat<tbi=last-byte>,verify' -S %S/temporal-accesses.ll -o %t.temporal-accesses.twice
 ; RUN: diff %t.temporal-accesses.once %t.temporal-accesses.twice
 
+; RUN: opt -passes='flexfat<right-align>,verify' -S %S/right-align.ll -o %t.right-align.once
+; RUN: opt -passes='flexfat<right-align>,flexfat<right-align>,verify' -S %S/right-align.ll -o %t.right-align.twice
+; RUN: diff %t.right-align.once %t.right-align.twice
+; RUN: opt -passes='flexfat<right-align>,default<O2>,flexfat<right-align>,verify' -disable-output %S/right-align.ll
+
 ; RUN: opt -passes='function(require<domtree>),flexfat,function(verify<domtree>)' -disable-output %S/accesses.ll

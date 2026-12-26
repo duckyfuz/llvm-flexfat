@@ -61,7 +61,19 @@ if(COMPILER_RT_HAS_FLEXFAT)
     RTSanitizerCommonLibc
     RTSanitizerCommonSymbolizer
     RTSanitizerCommonSymbolizerInternal)
-  # Build every runtime with and without the interior-free check.
+  # Right-align mode does not support AArch64: see Clang's SanitizerArgs.cpp.
+  # It cannot check interior frees, so it has a single runtime.
+  set(FLEXFAT_RIGHT_ALIGN_ARCH ${FLEXFAT_SUPPORTED_ARCH})
+  list(REMOVE_ITEM FLEXFAT_RIGHT_ALIGN_ARCH aarch64)
+  if(FLEXFAT_RIGHT_ALIGN_ARCH)
+    add_compiler_rt_runtime(clang_rt.flexfat_right_align
+      STATIC
+      ARCHS ${FLEXFAT_RIGHT_ALIGN_ARCH}
+      OBJECT_LIBS ${FLEXFAT_OBJECT_LIBS}
+      DEFS ${FLEXFAT_COMMON_DEFINITIONS} FLEXFAT_RIGHT_ALIGN=1
+      ${FLEXFAT_RUNTIME_ARGS})
+  endif()
+  # Build every other runtime with and without the interior-free check.
   foreach(check_suffix "" _no_interior_free)
     set(defs ${FLEXFAT_COMMON_DEFINITIONS})
     if(NOT check_suffix)

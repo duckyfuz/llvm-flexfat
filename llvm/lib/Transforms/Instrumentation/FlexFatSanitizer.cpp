@@ -136,7 +136,8 @@ enum class AllocationKind { None, Direct, Interior };
 
 /// Classify Ptr as an allocation result. Aligned allocations may return an
 /// interior pointer, so only the other families return the slot base itself.
-static AllocationKind getAllocationKind(Value *Ptr) {
+/// In right-align mode no family does.
+static AllocationKind getAllocationKind(Value *Ptr, bool RightAlign) {
   auto *CB = dyn_cast<CallBase>(Ptr);
   auto *F = CB ? dyn_cast<Function>(CB->getCalledOperand()->stripPointerCasts())
                : nullptr;
@@ -146,7 +147,7 @@ static AllocationKind getAllocationKind(Value *Ptr) {
       .Cases({"malloc", "calloc", "realloc", "strdup", "strndup", "_Znwm",
               "_Znam", "_ZnwmRKSt9nothrow_t", "_ZnamRKSt9nothrow_t", "_Znwj",
               "_Znaj", "_ZnwjRKSt9nothrow_t", "_ZnajRKSt9nothrow_t"},
-             AllocationKind::Direct)
+             RightAlign ? AllocationKind::Interior : AllocationKind::Direct)
       .Cases({"aligned_alloc", "valloc", "memalign", "pvalloc",
               "_ZnwmSt11align_val_t", "_ZnamSt11align_val_t",
               "_ZnwmSt11align_val_tRKSt9nothrow_t",
@@ -169,6 +170,9 @@ public:
          M.getTargetTriple().getEnvironment() == Triple::GNUILP32 ||
          !DL.isLittleEndian() || DL.getPointerSizeInBits() != 64))
       report_fatal_error("FlexFat TBI requires little-endian Linux AArch64 with 64-bit pointers");
+    // Misaligned heap atomics fault on AArch64. See Clang's SanitizerArgs.cpp.
+    if (Options.RightAlign && M.getTargetTriple().isAArch64())
+      report_fatal_error("FlexFat right-align mode does not support AArch64");
   }
 
   bool run();
@@ -293,8 +297,11 @@ FunctionCallee FlexFatSanitizer::getReportOobFn() {
   if (!ReportOobFn) {
     Type *VoidTy = Type::getVoidTy(M.getContext());
     Type *I32Ty = Type::getInt32Ty(M.getContext());
+    // Only the runtime with the same placement defines the reporter, so mixing
+    // the two modes fails to link.
     ReportOobFn = M.getOrInsertFunction(
-        "__flexfat_report_oob",
+        Options.RightAlign ? "__flexfat_report_oob_right_align"
+                           : "__flexfat_report_oob",
         FunctionType::get(VoidTy, {IntptrTy, IntptrTy, IntptrTy, I32Ty},
                           false));
     if (auto *F = dyn_cast<Function>(ReportOobFn.getCallee())) {
@@ -668,7 +675,7 @@ BoundsRecord FlexFatSanitizer::analyzeSelectOperand(Value *Ptr) {
   }
   if (isa<BitCastOperator, AddrSpaceCastOperator, FreezeInst>(Ptr))
     return analyzeSelectOperand(cast<User>(Ptr)->getOperand(0));
-  if (getAllocationKind(Ptr) != AllocationKind::None)
+  if (getAllocationKind(Ptr, Options.RightAlign) != AllocationKind::None)
     return {Ptr, Ptr, BaseKind::StaticKnown, getAllocationUpperBound(Ptr)};
   return {Ptr, Ptr, BaseKind::Dynamic, 0};
 }
@@ -698,7 +705,7 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
                BaseKind::NonFlexFat, UINT64_MAX);
 
   BoundsRecord Result;
-  if (AllocationKind Kind = getAllocationKind(Ptr);
+  if (AllocationKind Kind = getAllocationKind(Ptr, Options.RightAlign);
       Kind != AllocationKind::None) {
     Value *Base = Kind == AllocationKind::Direct ? Ptr : getRecoveredBase(Ptr);
     Result =
@@ -739,8 +746,8 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
   } else if (auto *Phi = dyn_cast<PHINode>(Ptr)) {
     BasicBlock::iterator InsertPt = Phi->getParent()->getFirstNonPHIIt();
     unsigned NumIncoming = Phi->getNumIncomingValues();
-    bool UseSizePhi = !anyPointerSource(Phi, [](Value *V) {
-      return getAllocationKind(V) == AllocationKind::Direct;
+    bool UseSizePhi = !anyPointerSource(Phi, [this](Value *V) {
+      return getAllocationKind(V, Options.RightAlign) == AllocationKind::Direct;
     });
 
     auto *BasePhi =

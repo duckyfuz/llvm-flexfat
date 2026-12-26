@@ -362,7 +362,8 @@ void Deallocate(void *ptr) {
 
   uptr region = GetRegionIndex(addr);
   // Without interior-free checks, aligned allocation can return an interior
-  // pointer, as in LowFat. The free list always receives the slot base.
+  // pointer, as in LowFat, and right-align mode usually does. The free list
+  // always receives the slot base.
   uptr slot_base = GetBase(addr);
 
 #ifdef FLEXFAT_TEMPORAL_TBI
@@ -440,7 +441,7 @@ void __flexfat_init() {
 }
 
 SANITIZER_INTERFACE_ATTRIBUTE NORETURN
-void __flexfat_report_oob(uptr ptr, uptr base, uptr bound, int is_write) {
+void FLEXFAT_REPORT_OOB(uptr ptr, uptr base, uptr bound, int is_write) {
   sptr overflow = (sptr)ptr - (sptr)(base + bound);
 
   Printf("FLEXFAT ERROR: out-of-bounds error detected!\n");

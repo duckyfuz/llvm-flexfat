@@ -1,5 +1,7 @@
 ; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,SPATIAL
 ; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=TBI
+; Right-align mode emits the same checks with another reporter.
+; RUN: opt -mtriple=x86_64-linux-gnu -passes='flexfat<right-align>,verify' -S %s | sed 's/_report_oob_right_align/_report_oob/' | FileCheck %s --check-prefixes=CHECK,SPATIAL
 
 target triple = "aarch64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
