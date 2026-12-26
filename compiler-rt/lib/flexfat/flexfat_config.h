@@ -32,6 +32,10 @@
 #error "FlexFat right-align mode does not support AArch64"
 #endif
 
+#if defined(FLEXFAT_RIGHT_ALIGN) && defined(FLEXFAT_CHECK_INTERIOR_FREE)
+#error "FlexFat right-align mode cannot check interior frees"
+#endif
+
 
 #include "sanitizer_common/sanitizer_internal_defs.h"
 

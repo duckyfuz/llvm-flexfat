@@ -337,6 +337,21 @@ static void InitSpatialTables() {
 // Ported LowFat allocation and page-management implementation.
 #include "flexfat_lowfat_allocator.inc"
 
+#ifdef FLEXFAT_CHECK_INTERIOR_FREE
+void CheckInteriorFree(uptr ptr, const char *operation) {
+  // Every allocation starts its slot, including aligned ones: see
+  // AllocateAligned().
+  if (!IsFlexFatPointer(ptr) || Untag(ptr) == GetBase(ptr))
+    return;
+  Printf("FLEXFAT ERROR: interior free\n"
+         "  operation = %s, address = 0x%zx, slot base = 0x%zx\n",
+         operation, ptr, GetBase(ptr));
+  GET_STACK_TRACE_FATAL_HERE;
+  stack.Print();
+  Die();
+}
+#endif
+
 void Deallocate(void *ptr) {
   if (!ptr)
     return;
@@ -346,9 +361,9 @@ void Deallocate(void *ptr) {
   CHECK(IsFlexFatPointer(addr));
 
   uptr region = GetRegionIndex(addr);
-  // Aligned allocation can return an interior pointer, as in LowFat, and
-  // right-align mode usually does.
-  // The free list always receives the recovered slot base.
+  // Without interior-free checks, aligned allocation can return an interior
+  // pointer, as in LowFat, and right-align mode usually does. The free list
+  // always receives the slot base.
   uptr slot_base = GetBase(addr);
 
 #ifdef FLEXFAT_TEMPORAL_TBI
@@ -361,12 +376,15 @@ void Deallocate(void *ptr) {
 #ifdef FLEXFAT_TBI_PRIOR_BYTE
     // Slot zero's prior byte lies outside the region, so the allocator never
     // hands that slot out. Reject forged frees of it.
-    if (slot_base < GetRegionStart(region) + SizeClassToSize(region))
+    if (slot_base <= GetRegionStart(region))
       state.base = slot_base;
     else
 #endif
       state = LoadTemporalState((uptr)ptr);
     valid = state.Matches((uptr)ptr);
+#endif
+#ifdef FLEXFAT_CHECK_INTERIOR_FREE
+    valid = valid && addr == slot_base;
 #endif
     if (valid) {
 #ifdef FLEXFAT_TEMPORAL_TBI
@@ -379,10 +397,15 @@ void Deallocate(void *ptr) {
       region_allocators[region].freelist = block;
     }
   }
+  if (!valid) {
 #ifdef FLEXFAT_TEMPORAL_TBI
-  if (!valid)
-    ReportTemporal((uptr)ptr, 0, 2, state, state.entry != nullptr);
+    if (!state.Matches((uptr)ptr))
+      ReportTemporal((uptr)ptr, 0, 2, state, state.entry != nullptr);
 #endif
+#ifdef FLEXFAT_CHECK_INTERIOR_FREE
+    CheckInteriorFree((uptr)ptr, "free");
+#endif
+  }
 }
 
 } // namespace __flexfat
