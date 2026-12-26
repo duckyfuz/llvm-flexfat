@@ -702,11 +702,16 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
       D.Diag(diag::err_drv_unsupported_option_argument)
           << FlexFatModeArg->getSpelling() << FlexFatModeArg->getValue();
   }
+  FlexFatCheckInteriorFree =
+      Args.hasFlag(options::OPT_fsanitize_flexfat_check_interior_free,
+                   options::OPT_fno_sanitize_flexfat_check_interior_free, true);
   if (DiagnoseErrors) {
     for (const Arg *A : Args.filtered(
              options::OPT_sanitize_flexfat_tbi_EQ,
              options::OPT_fsanitize_flexfat_check_whole_access,
-             options::OPT_fno_sanitize_flexfat_check_whole_access)) {
+             options::OPT_fno_sanitize_flexfat_check_whole_access,
+             options::OPT_fsanitize_flexfat_check_interior_free,
+             options::OPT_fno_sanitize_flexfat_check_interior_free)) {
       if (!(Kinds & SanitizerKind::FlexFat))
         D.Diag(diag::err_drv_argument_only_allowed_with)
             << A->getAsString(Args) << "-fsanitize=flexfat";

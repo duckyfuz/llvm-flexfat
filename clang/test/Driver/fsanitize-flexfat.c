@@ -25,6 +25,15 @@
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-check-whole-access %s 2>&1 | FileCheck %s --check-prefix=WHOLE
 // WHOLE: "-fsanitize-flexfat-check-whole-access"
 
+// Disabling interior-free checks selects a runtime built without them.
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=off -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=NO-INTERIOR -DRT=flexfat
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=NO-INTERIOR -DRT=flexfat_tbi_last_byte
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=prior-byte -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=NO-INTERIOR -DRT=flexfat_tbi_prior_byte
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=shadow -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=NO-INTERIOR -DRT=flexfat_tbi
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=packed-shadow -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=NO-INTERIOR -DRT=flexfat_tbi_packed_shadow
+// NO-INTERIOR: libclang_rt.[[RT]]_no_interior_free.a
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fno-sanitize-flexfat-check-interior-free -fsanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=DEFAULT
+
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=off -fsanitize-flexfat-tbi=last-byte %s 2>&1 | FileCheck %s --check-prefix=LAST-BYTE
 
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=invalid -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=INVALID
@@ -35,6 +44,7 @@
 
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-tbi=last-byte -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-check-whole-access -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
+// RUN: not %clang -target aarch64-linux-gnu -fno-sanitize-flexfat-check-interior-free -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
 // DEPENDENCY: only allowed with '-fsanitize=flexfat'
 
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-recover=flexfat -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=RECOVER

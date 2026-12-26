@@ -75,13 +75,11 @@ static bool InitMemoryRegions() {
   return true;
 }
 
-static void MakeTagAccessible(uptr base, uptr size, uptr access_end,
-                              bool reused) {
 #if defined(FLEXFAT_TBI_LAST_BYTE) || defined(FLEXFAT_TBI_PRIOR_BYTE)
-  // Free never reclaims the metadata page. Fresh payload mappings normally
-  // already cover the tag too; avoid an mprotect syscall on small allocations.
-  if (reused)
-    return;
+// Only fresh slots need this: free never reclaims the metadata page. Fresh
+// payload mappings normally already cover the tag too; avoid an mprotect
+// syscall on small allocations.
+static void MakeTagAccessible(uptr base, uptr size, uptr access_end) {
 #ifdef FLEXFAT_TBI_PRIOR_BYTE
   uptr tag = base - 1;
 #else
@@ -90,8 +88,8 @@ static void MakeTagAccessible(uptr base, uptr size, uptr access_end,
   uptr page = PagesBase(tag);
   if (page < PagesBase(base) || page >= access_end)
     CHECK(MprotectReadWrite(page, GetPageSizeCached()));
-#endif
 }
+#endif
 
 // Like lowfat_free(), keep the first page for the intrusive free-list node
 // and return the complete remaining pages to the OS. In-slot TBI generations
@@ -120,8 +118,7 @@ void MakeAllocationAccessible(uptr ptr) {
 
 // This is lowfat_malloc_index(): free-list first, then fresh space. No payload
 // clearing or right-biased placement. The interceptor owns libc fallback.
-void *Allocate(uptr size) {
-  uptr index = AllocationClass(size);
+static void *AllocateFromClass(uptr index, uptr size) {
   if (index >= kNumSizeClasses)
     return nullptr;
   uptr alloc_size = SizeClassToSize(index);
@@ -129,7 +126,6 @@ void *Allocate(uptr size) {
   uptr base;
   {
     RegionLock lock(info);
-    bool reused = info.freelist != nullptr;
     if (FreeBlock *block = info.freelist) {
       info.freelist = block->next;
       base = reinterpret_cast<uptr>(block);
@@ -151,8 +147,10 @@ void *Allocate(uptr size) {
         CHECK(MprotectReadWrite(begin, bytes));
         info.accessptr = begin + bytes;
       }
+#if defined(FLEXFAT_TBI_LAST_BYTE) || defined(FLEXFAT_TBI_PRIOR_BYTE)
+      MakeTagAccessible(base, alloc_size, info.accessptr);
+#endif
     }
-    MakeTagAccessible(base, alloc_size, info.accessptr, reused);
 #ifdef FLEXFAT_TEMPORAL_TBI
     uptr recovered_base;
     auto *entry = TemporalEntry(base, recovered_base);
@@ -164,13 +162,28 @@ void *Allocate(uptr size) {
   }
 }
 
-// lowfat_posix_memalign(): use the minimum-alignment allocation directly,
-// choose an alignment-sized slot for small objects, otherwise overallocate
-// and return an aligned interior pointer. Preserve a TBI tag while rounding.
+void *Allocate(uptr size) {
+  return AllocateFromClass(AllocationClass(size), size);
+}
+
+// Interior-free checks need every allocation to start its slot. Without them,
+// follow lowfat_posix_memalign(): use the minimum-alignment allocation
+// directly, choose an alignment-sized slot for small objects, otherwise
+// overallocate and return an aligned interior pointer. Preserve a TBI tag while
+// rounding.
 void *AllocateAligned(uptr size, uptr alignment) {
   CHECK(IsPowerOfTwo(alignment));
   if (alignment <= kMinSize)
     return Allocate(size);
+#ifdef FLEXFAT_CHECK_INTERIOR_FREE
+  // Slots sit at multiples of their class size, so a class whose size is a
+  // multiple of the alignment has aligned slot bases.
+  uptr index = AllocationClass(size);
+  while (index < kNumSizeClasses &&
+         !IsAligned(SizeClassToSize(index), alignment))
+    ++index;
+  return AllocateFromClass(index, Max(size, alignment - 1));
+#else
   if (size < alignment)
     return Allocate(alignment - 1);
   if (size > ~(uptr)0 - (alignment - 1))
@@ -181,4 +194,5 @@ void *AllocateAligned(uptr size, uptr alignment) {
   uptr raw = Untag(reinterpret_cast<uptr>(ptr));
   uptr aligned = RoundUpTo(raw, alignment);
   return reinterpret_cast<void *>(TagPointer(aligned, PointerTag((uptr)ptr)));
+#endif
 }

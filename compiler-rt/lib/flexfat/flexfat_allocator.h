@@ -35,7 +35,8 @@ bool IsReady();
 // remains strictly inside the slot. Returns nullptr when no managed slot fits.
 void *Allocate(uptr size);
 
-// Allocate a managed slot with an aligned interior user pointer.
+// Allocate a managed slot with an aligned user pointer. It can be an interior
+// pointer only when interior frees are not checked.
 void *AllocateAligned(uptr size, uptr alignment);
 
 // LowFat heap selector and realloc page handling.
@@ -44,6 +45,9 @@ void MakeAllocationAccessible(uptr ptr);
 
 // Free a managed FlexFat allocation. Callers must classify foreign pointers.
 void Deallocate(void *ptr);
+
+// Report a managed pointer that does not start its slot.
+void CheckInteriorFree(uptr ptr, const char *operation);
 
 // Initialize interceptors (called from __flexfat_init).
 void InitializeInterceptors();

@@ -1,5 +1,6 @@
-// RUN: %clangxx_flexfat -O0 %s -o %t && %run %t
-// RUN: %clangxx_flexfat -O2 %s -o %t && %run %t
+// Both layouts can opt out of interior-free checks.
+// RUN: %clangxx_flexfat -fno-sanitize-flexfat-check-interior-free -O0 %s -o %t && %run %t
+// RUN: %clangxx_flexfat -fno-sanitize-flexfat-check-interior-free -O2 %s -o %t && %run %t
 
 #include "../flexfat_test.h"
 
