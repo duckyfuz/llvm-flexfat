@@ -32,8 +32,15 @@ __flexfat_report_temporal_v3(uptr tagged_ptr, uptr access_size,
 SANITIZER_INTERFACE_ATTRIBUTE void __flexfat_check_temporal(
     uptr tagged_ptr, uptr access_size, int operation);
 
+// Each placement has its own reporter, so that instrumented objects only link
+// with the runtime of the same mode.
+#ifdef FLEXFAT_RIGHT_ALIGN
+#define FLEXFAT_REPORT_OOB __flexfat_report_oob_right_align
+#else
+#define FLEXFAT_REPORT_OOB __flexfat_report_oob
+#endif
 SANITIZER_INTERFACE_ATTRIBUTE NORETURN void
-__flexfat_report_oob(uptr ptr, uptr base, uptr bound, int is_write);
+FLEXFAT_REPORT_OOB(uptr ptr, uptr base, uptr bound, int is_write);
 
 SANITIZER_INTERFACE_ATTRIBUTE uptr __flexfat_get_base(uptr ptr);
 

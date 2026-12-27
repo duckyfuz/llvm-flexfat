@@ -1670,8 +1670,10 @@ llvm::Value *CodeGenFunction::EmitCXXNewExpr(const CXXNewExpr *E) {
     // not take an alignment argument, the allocator is known to produce
     // storage that's suitably aligned for any object that fits, up to a known
     // threshold. Otherwise assume it's suitably aligned for the allocated type.
+    // FlexFat's right-align mode gives up that alignment.
     CharUnits allocationAlign = allocAlign;
     if (!E->passAlignment() &&
+        !CGM.getCodeGenOpts().SanitizeFlexFatRightAlign &&
         allocator->isReplaceableGlobalAllocationFunction()) {
       unsigned AllocatorAlign = llvm::bit_floor(std::min<uint64_t>(
           Target.getNewAlign(), getContext().getTypeSize(allocType)));

@@ -1733,11 +1733,13 @@ collectSanitizerRuntimes(const ToolChain &TC, const ArgList &Args,
     static constexpr const char *Runtimes[] = {
         "flexfat", "flexfat_tbi_last_byte", "flexfat_tbi_prior_byte",
         "flexfat_tbi", "flexfat_tbi_packed_shadow"};
-    const char *Runtime = Runtimes[static_cast<int>(SanArgs.FlexFatTBI)];
-    StaticRuntimes.push_back(
-        SanArgs.FlexFatCheckInteriorFree
-            ? Runtime
-            : Args.MakeArgString(Twine(Runtime) + "_no_interior_free"));
+    StringRef Runtime = Runtimes[static_cast<int>(SanArgs.FlexFatTBI)];
+    // The right-align runtime never checks interior frees.
+    if (SanArgs.FlexFatRightAlign)
+      Runtime = Args.MakeArgString(Runtime + "_right_align");
+    else if (!SanArgs.FlexFatCheckInteriorFree)
+      Runtime = Args.MakeArgString(Runtime + "_no_interior_free");
+    StaticRuntimes.push_back(Runtime);
   }
   if (SanArgs.needsUbsanLoopDetectRt())
     NonWholeStaticRuntimes.push_back("ubsan_loop_detect");

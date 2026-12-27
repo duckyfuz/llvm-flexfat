@@ -5,13 +5,13 @@
 
 #include "../flexfat_test.h"
 
-int readInLibrary(int *p);
+char readInLibrary(char *p);
 
 #ifdef LIBRARY
-int readInLibrary(int *p) { return *p; }
+char readInLibrary(char *p) { return *p; }
 #else
 int main(int argc, char **argv) {
-  int *p = opaque((int *)malloc(sizeof(int)));
+  char *p = allocate(23);
   *p = 0;
   if (!strcmp(argv[1], "stale"))
     free(p);

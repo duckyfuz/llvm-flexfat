@@ -36,7 +36,8 @@ bool IsReady();
 void *Allocate(uptr size);
 
 // Allocate a managed slot with an aligned user pointer. It can be an interior
-// pointer only when interior frees are not checked.
+// pointer only when interior frees are not checked. In right-align mode
+// this is Allocate().
 void *AllocateAligned(uptr size, uptr alignment);
 
 // LowFat heap selector and realloc page handling.

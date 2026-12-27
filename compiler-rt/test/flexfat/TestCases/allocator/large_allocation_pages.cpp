@@ -1,3 +1,4 @@
+// UNSUPPORTED: right-align
 // RUN: %clangxx_flexfat -fno-builtin -O0 %s -o %t && %run %t
 // RUN: %clangxx_flexfat -fno-builtin -O2 %s -o %t && %run %t
 

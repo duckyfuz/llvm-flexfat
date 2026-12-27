@@ -47,12 +47,12 @@ int main(int argc, char **argv) {
     return *p;
   }
   if (!strcmp(bug, "delete")) {
-    volatile int *object = opaque(new int(1));
+    volatile char *object = opaque(new char(1));
     delete object;
     return *object;
   }
   if (!strcmp(bug, "delete-array")) {
-    volatile int *array = opaque(new int[8]);
+    volatile char *array = opaque(new char[8]);
     delete[] array;
     return array[4];
   }

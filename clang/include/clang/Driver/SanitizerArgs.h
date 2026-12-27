@@ -124,6 +124,7 @@ public:
   }
   bool needsRtsanRt() const { return Sanitizers.has(SanitizerKind::Realtime); }
   llvm::FlexFatTBIMode FlexFatTBI = llvm::FlexFatTBIMode::Off;
+  bool FlexFatRightAlign = false;
   bool FlexFatCheckInteriorFree = true;
   bool needsFlexFatRt() const { return Sanitizers.has(SanitizerKind::FlexFat); }
 

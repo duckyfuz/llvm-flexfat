@@ -25,6 +25,21 @@
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-check-whole-access %s 2>&1 | FileCheck %s --check-prefix=WHOLE
 // WHOLE: "-fsanitize-flexfat-check-whole-access"
 
+// RUN: %clang -### -target x86_64-linux-gnu -fsanitize=flexfat -fno-sanitize-flexfat-right-align -fsanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=RIGHT
+// RUN: %clang -### -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=RIGHT
+// RIGHT: "-fsanitize-flexfat-right-align"
+// RIGHT-NOT: libclang_rt.flexfat
+// RIGHT: libclang_rt.flexfat_right_align{{(-x86_64)?}}.a
+// RIGHT-NOT: libclang_rt.flexfat
+
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat %s 2>&1 | FileCheck %s --check-prefix=NO-RIGHT
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -fno-sanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=NO-RIGHT
+// RUN: %clang -### -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -fno-sanitize-flexfat-right-align %s 2>&1 | FileCheck %s --check-prefix=NO-RIGHT
+// NO-RIGHT-NOT: "-fsanitize-flexfat-right-align"
+// NO-RIGHT-NOT: right_align
+// NO-RIGHT: libclang_rt.flexfat{{(-x86_64)?}}.a
+// NO-RIGHT-NOT: right_align
+
 // Disabling interior-free checks selects a runtime built without them.
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=off -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=NO-INTERIOR -DRT=flexfat
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=NO-INTERIOR -DRT=flexfat_tbi_last_byte
@@ -34,6 +49,14 @@
 // NO-INTERIOR: libclang_rt.[[RT]]_no_interior_free.a
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fno-sanitize-flexfat-check-interior-free -fsanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=DEFAULT
 
+// Right-align mode turns interior-free checks off, and rejects a request for them.
+// RUN: %clang -### -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=RIGHT
+// RUN: %clang -### -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -fsanitize-flexfat-check-interior-free -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=RIGHT
+// RUN: %clang -### -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -fno-sanitize-flexfat-right-align -fsanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=NO-RIGHT
+// RUN: not %clang -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -fsanitize-flexfat-check-interior-free -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=RIGHT-INTERIOR
+// RUN: not %clang -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-check-interior-free -fsanitize-flexfat-right-align -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=RIGHT-INTERIOR
+// RIGHT-INTERIOR: invalid argument '-fsanitize-flexfat-check-interior-free' not allowed with '-fsanitize-flexfat-right-align'
+
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=off -fsanitize-flexfat-tbi=last-byte %s 2>&1 | FileCheck %s --check-prefix=LAST-BYTE
 
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=invalid -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=INVALID
@@ -42,8 +65,13 @@
 // RUN: not %clang -target x86_64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=TARGET
 // TARGET: unsupported option '-fsanitize-flexfat-tbi=last-byte' for target
 
+// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-right-align -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=RIGHT-TARGET
+// RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -fsanitize-flexfat-right-align -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=RIGHT-TARGET
+// RIGHT-TARGET: unsupported option '-fsanitize-flexfat-right-align' for target 'aarch64-unknown-linux-gnu'
+
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-tbi=last-byte -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-check-whole-access -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
+// RUN: not %clang -target x86_64-linux-gnu -fsanitize-flexfat-right-align -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
 // RUN: not %clang -target aarch64-linux-gnu -fno-sanitize-flexfat-check-interior-free -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
 // DEPENDENCY: only allowed with '-fsanitize=flexfat'
 

@@ -17,7 +17,10 @@ foreach(arch ${FLEXFAT_SUPPORTED_ARCH})
   get_test_cc_for_arch(${arch} _unused FLEXFAT_TEST_TARGET_CFLAGS)
 
   set(tbi_modes off)
+  # Right-align mode does not support AArch64, and TBI requires it.
+  set(right_align_modes False True)
   if(arch STREQUAL "aarch64")
+    set(right_align_modes False)
     list(APPEND tbi_modes last-byte prior-byte)
     if(NOT FLEXFAT_SIZES_CFG)
       list(APPEND tbi_modes shadow packed-shadow)
@@ -25,13 +28,19 @@ foreach(arch ${FLEXFAT_SUPPORTED_ARCH})
   endif()
 
   foreach(FLEXFAT_TEST_TBI ${tbi_modes})
-    set(site_dir ${CMAKE_CURRENT_BINARY_DIR}/${arch}-tbi-${FLEXFAT_TEST_TBI})
-    configure_lit_site_cfg(
-      ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
-      ${site_dir}/lit.site.cfg.py
-      MAIN_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py"
-    )
-    list(APPEND FLEXFAT_TESTSUITES ${site_dir})
+    foreach(FLEXFAT_TEST_RIGHT_ALIGN ${right_align_modes})
+      set(FLEXFAT_TEST_SUITE ${arch}-tbi-${FLEXFAT_TEST_TBI})
+      if(FLEXFAT_TEST_RIGHT_ALIGN)
+        string(APPEND FLEXFAT_TEST_SUITE -right-align)
+      endif()
+      set(site_dir ${CMAKE_CURRENT_BINARY_DIR}/${FLEXFAT_TEST_SUITE})
+      configure_lit_site_cfg(
+        ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
+        ${site_dir}/lit.site.cfg.py
+        MAIN_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py"
+      )
+      list(APPEND FLEXFAT_TESTSUITES ${site_dir})
+    endforeach()
   endforeach()
 endforeach()
 

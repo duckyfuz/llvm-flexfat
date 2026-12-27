@@ -117,11 +117,14 @@ void MakeAllocationAccessible(uptr ptr) {
 }
 
 // This is lowfat_malloc_index(): free-list first, then fresh space. No payload
-// clearing or right-biased placement. The interceptor owns libc fallback.
+// clearing. The interceptor owns libc fallback.
 static void *AllocateFromClass(uptr index, uptr size) {
   if (index >= kNumSizeClasses)
     return nullptr;
   uptr alloc_size = SizeClassToSize(index);
+  // The part of the slot to unprotect. A right-aligned object needs the slot's
+  // end, and the free list needs its base.
+  uptr accessible = kRightAlign ? alloc_size : size;
   RegionAllocator &info = region_allocators[index];
   uptr base;
   {
@@ -131,7 +134,7 @@ static void *AllocateFromClass(uptr index, uptr size) {
       base = reinterpret_cast<uptr>(block);
       if (alloc_size >= BigObjectSize()) {
         uptr begin = PagesBase(base) + GetPageSizeCached();
-        uptr end = PagesBase(base) + PagesSize(base, size);
+        uptr end = PagesBase(base) + PagesSize(base, accessible);
         if (begin < end)
           CHECK(MprotectReadWrite(begin, end - begin));
       }
@@ -142,7 +145,7 @@ static void *AllocateFromClass(uptr index, uptr size) {
       info.freeptr = base + alloc_size;
       if (info.freeptr > info.accessptr) {
         uptr begin = PagesBase(base);
-        uptr bytes = Max(PagesSize(base, size), BigObjectSize());
+        uptr bytes = Max(PagesSize(base, accessible), BigObjectSize());
         bytes = Min(bytes, info.endptr - begin);
         CHECK(MprotectReadWrite(begin, bytes));
         info.accessptr = begin + bytes;
@@ -157,6 +160,8 @@ static void *AllocateFromClass(uptr index, uptr size) {
     CHECK(entry);
     return reinterpret_cast<void *>(TagPointer(base, *entry));
 #else
+    if (kRightAlign)
+      base += UsableClassSize(alloc_size) - size;
     return reinterpret_cast<void *>(base);
 #endif
   }
@@ -166,14 +171,14 @@ void *Allocate(uptr size) {
   return AllocateFromClass(AllocationClass(size), size);
 }
 
-// Interior-free checks need every allocation to start its slot. Without them,
-// follow lowfat_posix_memalign(): use the minimum-alignment allocation
-// directly, choose an alignment-sized slot for small objects, otherwise
-// overallocate and return an aligned interior pointer. Preserve a TBI tag while
-// rounding.
+// Right-align mode ignores the alignment. Otherwise, interior-free checks need
+// every allocation to start its slot. Without them, follow
+// lowfat_posix_memalign(): use the minimum-alignment allocation directly, choose
+// an alignment-sized slot for small objects, otherwise overallocate and return
+// an aligned interior pointer. Preserve a TBI tag while rounding.
 void *AllocateAligned(uptr size, uptr alignment) {
   CHECK(IsPowerOfTwo(alignment));
-  if (alignment <= kMinSize)
+  if (kRightAlign || alignment <= kMinSize)
     return Allocate(size);
 #ifdef FLEXFAT_CHECK_INTERIOR_FREE
   // Slots sit at multiples of their class size, so a class whose size is a

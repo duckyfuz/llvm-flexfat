@@ -267,6 +267,7 @@ CODEGENOPT(SanitizeAddressUseOdrIndicator, 1, 0, Benign) ///< Enable ODR indicat
 ENUM_CODEGENOPT(SanitizeFlexFatTBI, FlexFatTBIMode, 3, FlexFatTBIMode::Off,
                 Benign)
 CODEGENOPT(SanitizeFlexFatCheckWholeAccess, 1, 0, Benign)
+CODEGENOPT(SanitizeFlexFatRightAlign, 1, 0, Benign)
 CODEGENOPT(SanitizeMemoryTrackOrigins, 2, 0, Benign) ///< Enable tracking origins in
                                                      ///< MemorySanitizer
 ENUM_CODEGENOPT(SanitizeAddressDtor, AsanDtorKind, 2,

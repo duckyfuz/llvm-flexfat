@@ -28,6 +28,14 @@
 #error "FlexFat TBI packed-shadow storage requires a POW2 build"
 #endif
 
+#if defined(FLEXFAT_RIGHT_ALIGN) && defined(__aarch64__)
+#error "FlexFat right-align mode does not support AArch64"
+#endif
+
+#if defined(FLEXFAT_RIGHT_ALIGN) && defined(FLEXFAT_CHECK_INTERIOR_FREE)
+#error "FlexFat right-align mode cannot check interior frees"
+#endif
+
 
 #include "sanitizer_common/sanitizer_internal_defs.h"
 
@@ -64,6 +72,15 @@ inline bool CheckBoundsImpl(uptr ptr, uptr access_size, uptr base,
 inline uptr UsableClassSize(uptr size) {
   return size - 1;
 }
+
+// Right-align mode ends each object at the slot's reserved last byte, instead
+// of starting it at the slot base. No allocation function then guarantees any
+// alignment, and an underflow that stays inside the slot is not detected.
+#ifdef FLEXFAT_RIGHT_ALIGN
+constexpr bool kRightAlign = true;
+#else
+constexpr bool kRightAlign = false;
+#endif
 
 //===----------------------------------------------------------------------===//
 // Size Class Configuration

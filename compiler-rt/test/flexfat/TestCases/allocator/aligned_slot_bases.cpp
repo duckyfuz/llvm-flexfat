@@ -1,3 +1,4 @@
+// UNSUPPORTED: right-align
 // DEFINE: %{flags} =
 // DEFINE: %{check} = %clangxx_flexfat -fno-builtin %{flags} %s -o %t && %run %t
 // DEFINE: %{unchecked} = %clangxx_flexfat -fno-builtin %{flags} \

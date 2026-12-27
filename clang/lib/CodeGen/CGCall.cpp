@@ -5225,6 +5225,9 @@ public:
   AllocAlignAttrEmitter(CodeGenFunction &CGF_, const Decl *FuncDecl,
                         const CallArgList &CallArgs)
       : AbstractAssumeAlignedAttrEmitter(CGF_, FuncDecl) {
+    // FlexFat's right-align mode ignores the requested alignment.
+    if (CGF.CGM.getCodeGenOpts().SanitizeFlexFatRightAlign)
+      AA = nullptr;
     if (!AA)
       return;
     // Alignment may or may not be a constant, and that is okay.

@@ -24,6 +24,9 @@ inline uintptr_t address(const volatile void *p) { return (uintptr_t)p; }
 inline uintptr_t untag(const volatile void *p) { return address(p) << 8 >> 8; }
 inline unsigned tag(const volatile void *p) { return address(p) >> 56; }
 
+inline uintptr_t slotBase(const volatile void *p) {
+  return untag((void *)__flexfat_get_base(address(p)));
+}
 inline size_t slotSize(const volatile void *p) {
   return __flexfat_get_size(address(p));
 }

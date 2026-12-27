@@ -2546,8 +2546,15 @@ defm sanitize_flexfat_check_whole_access : BoolOption<"f", "sanitize-flexfat-che
   PosFlag<SetTrue, [], [ClangOption, CC1Option], "Enable">,
   NegFlag<SetFalse, [], [ClangOption, CC1Option], "Disable">,
   BothFlags<[], [ClangOption], " FlexFat whole-access spatial checking">>, Group<f_clang_Group>;
+defm sanitize_flexfat_right_align : BoolOption<"f", "sanitize-flexfat-right-align",
+  CodeGenOpts<"SanitizeFlexFatRightAlign">, DefaultFalse,
+  PosFlag<SetTrue, [], [ClangOption, CC1Option], "Enable">,
+  NegFlag<SetFalse, [], [ClangOption, CC1Option], "Disable">,
+  BothFlags<[], [ClangOption], " placing FlexFat objects at the end of their slot. Overflows are"
+    " detected to the byte, but small underflows are missed and no alignment is guaranteed">>,
+  Group<f_clang_Group>;
 def fsanitize_flexfat_check_interior_free : Flag<["-"], "fsanitize-flexfat-check-interior-free">,
-  Group<f_clang_Group>, HelpText<"Link the FlexFat runtime that reports interior frees (default)">;
+  Group<f_clang_Group>, HelpText<"Link the FlexFat runtime that reports interior frees (default, except in right-align mode)">;
 def fno_sanitize_flexfat_check_interior_free : Flag<["-"], "fno-sanitize-flexfat-check-interior-free">,
   Group<f_clang_Group>, HelpText<"Link the FlexFat runtime without interior-free checks">;
 defm sanitize_memory_use_after_dtor : BoolOption<"f", "sanitize-memory-use-after-dtor",
