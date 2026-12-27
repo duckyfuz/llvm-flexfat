@@ -426,7 +426,12 @@ Value *FlexFatSanitizer::getRecoveredBase(Value *CompanionBase) {
   } else if (isa<Argument>(CompanionBase)) {
     InsertBefore = &*F->getEntryBlock().getFirstInsertionPt();
   } else if (auto *Phi = dyn_cast<PHINode>(CompanionBase)) {
-    InsertBefore = &*Phi->getParent()->getFirstNonPHIIt();
+    // Skip a landingpad as well as the PHIs. Only TBI recovers a base from a
+    // PHI, and its Linux targets never place one in a catchswitch block.
+    BasicBlock *BB = Phi->getParent();
+    BasicBlock::iterator InsertPt = BB->getFirstInsertionPt();
+    assert(InsertPt != BB->end() && "PHI block must have an insertion point");
+    InsertBefore = &*InsertPt;
   } else if (auto *I = dyn_cast<Instruction>(CompanionBase)) {
     InsertBefore = I->getNextNode();
     assert(InsertBefore &&
