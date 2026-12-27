@@ -26,6 +26,15 @@ static uptr PagesSize(uptr ptr, uptr size) {
 
 static uptr BigObjectSize() { return 3 * GetPageSizeCached(); }
 
+// LowFat blocks the unused pages of every big object. Each protection change
+// costs a kernel mapping, so many smaller slots would exhaust
+// vm.max_map_count. Only block pages in slots of at least this size.
+static constexpr uptr kMinProtectedSlotSize = 1 << 20;
+
+static bool HasProtectedPages(uptr slot_size) {
+  return slot_size >= Max(kMinProtectedSlotSize, BigObjectSize());
+}
+
 // LowFat's generated heap selector requires size < class size. FlexFat's
 // corrected reciprocal base recovery needs no additional precision padding.
 uptr AllocationClass(uptr size) {
@@ -79,7 +88,7 @@ static bool InitMemoryRegions() {
 // Only fresh slots need this: free never reclaims the metadata page. Fresh
 // payload mappings normally already cover the tag too; avoid an mprotect
 // syscall on small allocations.
-static void MakeTagAccessible(uptr base, uptr size, uptr access_end) {
+static bool MakeTagAccessible(uptr base, uptr size, uptr access_end) {
 #ifdef FLEXFAT_TBI_PRIOR_BYTE
   uptr tag = base - 1;
 #else
@@ -87,7 +96,8 @@ static void MakeTagAccessible(uptr base, uptr size, uptr access_end) {
 #endif
   uptr page = PagesBase(tag);
   if (page < PagesBase(base) || page >= access_end)
-    CHECK(MprotectReadWrite(page, GetPageSizeCached()));
+    return MprotectReadWrite(page, GetPageSizeCached());
+  return true;
 }
 #endif
 
@@ -105,19 +115,22 @@ static void ReleaseSlotPages(uptr base, uptr size) {
 #endif
   if (begin < end) {
     ReleaseMemoryPagesToOS(begin, end);
-    CHECK(MprotectNoAccess(begin, end - begin));
+    // Blocking freed pages is best effort: it fails at the mapping limit.
+    if (HasProtectedPages(size))
+      (void)MprotectNoAccess(begin, end - begin);
   }
 }
 
-void MakeAllocationAccessible(uptr ptr) {
+bool MakeAllocationAccessible(uptr ptr) {
   uptr base = GetBase(ptr);
   uptr size = GetSize(ptr);
-  if (size >= BigObjectSize())
-    CHECK(MprotectReadWrite(PagesBase(base), PagesSize(base, size)));
+  return !HasProtectedPages(size) ||
+         MprotectReadWrite(PagesBase(base), PagesSize(base, size));
 }
 
 // This is lowfat_malloc_index(): free-list first, then fresh space. No payload
-// clearing or right-biased placement. The interceptor owns libc fallback.
+// clearing or right-biased placement. The interceptor owns libc fallback, which
+// also covers slots whose pages cannot be made accessible.
 static void *AllocateFromClass(uptr index, uptr size) {
   if (index >= kNumSizeClasses)
     return nullptr;
@@ -127,29 +140,34 @@ static void *AllocateFromClass(uptr index, uptr size) {
   {
     RegionLock lock(info);
     if (FreeBlock *block = info.freelist) {
-      info.freelist = block->next;
       base = reinterpret_cast<uptr>(block);
-      if (alloc_size >= BigObjectSize()) {
+      if (HasProtectedPages(alloc_size)) {
         uptr begin = PagesBase(base) + GetPageSizeCached();
         uptr end = PagesBase(base) + PagesSize(base, size);
-        if (begin < end)
-          CHECK(MprotectReadWrite(begin, end - begin));
+        if (begin < end && !MprotectReadWrite(begin, end - begin))
+          return nullptr;
       }
+      info.freelist = block->next;
     } else {
       base = info.freeptr;
       if (base > info.endptr - alloc_size)
         return nullptr;
-      info.freeptr = base + alloc_size;
-      if (info.freeptr > info.accessptr) {
+      uptr access_end = info.accessptr;
+      if (base + alloc_size > access_end) {
         uptr begin = PagesBase(base);
-        uptr bytes = Max(PagesSize(base, size), BigObjectSize());
+        uptr used = HasProtectedPages(alloc_size) ? size : alloc_size;
+        uptr bytes = Max(PagesSize(base, used), BigObjectSize());
         bytes = Min(bytes, info.endptr - begin);
-        CHECK(MprotectReadWrite(begin, bytes));
-        info.accessptr = begin + bytes;
+        if (!MprotectReadWrite(begin, bytes))
+          return nullptr;
+        access_end = begin + bytes;
       }
 #if defined(FLEXFAT_TBI_LAST_BYTE) || defined(FLEXFAT_TBI_PRIOR_BYTE)
-      MakeTagAccessible(base, alloc_size, info.accessptr);
+      if (!MakeTagAccessible(base, alloc_size, access_end))
+        return nullptr;
 #endif
+      info.accessptr = access_end;
+      info.freeptr = base + alloc_size;
     }
 #ifdef FLEXFAT_TEMPORAL_TBI
     uptr recovered_base;

@@ -116,24 +116,24 @@ INTERCEPTOR(void *, realloc, void *ptr, uptr size) {
   if (!__flexfat::IsFlexFatPointer((uptr)ptr))
     return REAL(realloc)(ptr, size);
 
+  // LowFat tracks the slot size rather than the original request. Make the
+  // complete slot accessible before growing in place or copying from it.
+  if (!__flexfat::MakeAllocationAccessible((uptr)ptr))
+    return SetErrnoOnNull(nullptr);
+
   uptr old_class_size = __flexfat::GetSize((uptr)ptr);
   uptr old_base = __flexfat::GetBase((uptr)ptr);
   uptr old_offset = __flexfat::Untag((uptr)ptr) - old_base;
   uptr index = __flexfat::AllocationClass(size);
   if (index == __flexfat::GetRegionIndex((uptr)ptr) &&
       size <= __flexfat::UsableClassSize(old_class_size) - old_offset) {
-    // lowfat_realloc() keeps allocations in the same class in place and
-    // makes the complete slot accessible, including any former guard pages.
-    __flexfat::MakeAllocationAccessible((uptr)ptr);
+    // lowfat_realloc() keeps allocations in the same class in place.
     return ptr;
   }
 
   void *new_ptr = ManagedOrSystemMalloc(size);
   if (!new_ptr)
     return nullptr;
-  // LowFat tracks the slot size rather than the original request. Unprotect
-  // it before copying, since large allocations may contain inaccessible pages.
-  __flexfat::MakeAllocationAccessible((uptr)ptr);
   uptr old_usable = __flexfat::UsableClassSize(old_class_size) - old_offset;
   internal_memcpy(new_ptr, ptr, Min(size, old_usable));
   __flexfat::Deallocate(ptr);
