@@ -66,3 +66,35 @@ body:
 exit:
   ret i8 %v
 }
+
+declare void @may_throw()
+declare i32 @__gxx_personality_v0(...)
+
+; Geometry for a PHI in a landing-pad block must follow the landingpad.
+define void @landing_pad_phi(ptr %a, ptr %b) personality ptr @__gxx_personality_v0 {
+; CHECK-LABEL: @landing_pad_phi(
+; CHECK: unwind:
+; CHECK-NEXT: %p = phi ptr
+; CHECK-NEXT: %flexfat.base = phi ptr
+; CHECK-NOT: %flexfat.root.int
+; CHECK: %landing = landingpad { ptr, i32 }
+; CHECK-NEXT: cleanup
+; CHECK-NEXT: %flexfat.root.int{{[0-9]*}} = ptrtoint ptr
+; CHECK: %flexfat.generation = load i8, ptr %flexfat.metadata
+; CHECK: store i8 0, ptr %p
+; CHECK: resume { ptr, i32 } %landing
+entry:
+  invoke void @may_throw() to label %next unwind label %unwind
+
+next:
+  invoke void @may_throw() to label %done unwind label %unwind
+
+done:
+  ret void
+
+unwind:
+  %p = phi ptr [ %a, %entry ], [ %b, %next ]
+  %landing = landingpad { ptr, i32 } cleanup
+  store i8 0, ptr %p
+  resume { ptr, i32 } %landing
+}
