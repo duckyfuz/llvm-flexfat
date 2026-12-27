@@ -41,7 +41,7 @@ void *AllocateAligned(uptr size, uptr alignment);
 
 // LowFat heap selector and realloc page handling.
 uptr AllocationClass(uptr size);
-void MakeAllocationAccessible(uptr ptr);
+bool MakeAllocationAccessible(uptr ptr);
 
 // Free a managed FlexFat allocation. Callers must classify foreign pointers.
 void Deallocate(void *ptr);
