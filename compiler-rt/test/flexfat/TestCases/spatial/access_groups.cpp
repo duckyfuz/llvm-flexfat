@@ -36,6 +36,7 @@
 
 #include "../flexfat_test.h"
 
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
@@ -329,6 +330,23 @@ int main() {
 #endif
         printf("\n");
       }
+
+  // Null has no bounds: accesses on both sides of it are not reported. One at
+  // -3 is the closest below it that never is.
+  for (auto run : {forward, out_of_order}) {
+    fflush(stdout);
+    pid_t child = fork();
+    if (!child) {
+      // Exit at once: a core dump of the allocator's regions takes seconds.
+      signal(SIGSEGV, [](int) { _exit(42); });
+      opaque(run(opaque((char *)nullptr), other, 0));
+      _exit(0);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    printf("null %s\n",
+           status == W_EXITCODE(42, 0) ? "segfault" : "WRONG RESULT");
+  }
 }
 
 // CHECK: forward start-3 error
@@ -355,3 +373,5 @@ int main() {
 // CHECK: annotated_first start+0 ok
 // CHECK: annotated_first end-15 ok
 // CHECK: annotated_first end-7 error
+// CHECK: null segfault
+// CHECK: null segfault
