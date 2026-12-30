@@ -56,6 +56,9 @@ using namespace llvm::PatternMatch;
 STATISTIC(NumLoopRangeChecks, "Number of range checks emitted before loops");
 STATISTIC(NumLoopAccessesCovered,
           "Number of loop accesses covered by a range check");
+STATISTIC(NumGroupChecks, "Number of range checks emitted for access groups");
+STATISTIC(NumGroupAccessesCovered,
+          "Number of accesses covered by an access group's range check");
 STATISTIC(NumLoopRejectNested,
           "Number of loop accesses kept: loop is not innermost");
 STATISTIC(NumLoopRejectShape,
@@ -72,6 +75,10 @@ STATISTIC(NumLoopRejectAddress,
           "Number of loop accesses kept: address is not linear");
 
 namespace {
+
+/// Largest distance, stride and access width used in range checks. It keeps
+/// every constant well inside 64 bits.
+constexpr uint64_t MaxRangeConstant = 1ULL << 20;
 
 static bool shouldInstrumentFunction(const Function &F) {
   return !F.isDeclaration() && !F.empty() &&
@@ -120,22 +127,50 @@ struct CheckedOperand {
   Value *Length = nullptr;
 };
 
-/// Accesses of one loop that step through one object together. Offsets are
-/// relative to the first member's address.
+/// The bytes that several accesses cover together, relative to the address of
+/// the first access added.
+struct AccessRange {
+  int64_t Low = 0;                // Lowest access start.
+  int64_t Last = 0;               // Start of the access that ends last.
+  int64_t End = 0;                // End of the highest checked byte.
+  CheckedOperand LowAccess = {};  // The access at Low.
+  CheckedOperand LastAccess = {}; // The access at Last.
+
+  void add(const CheckedOperand &Access, int64_t Start, int64_t Width) {
+    if (!End || Start < Low) {
+      Low = Start;
+      LowAccess = Access;
+    }
+    if (Start + Width > End) {
+      Last = Start;
+      End = Start + Width;
+      LastAccess = Access;
+    }
+  }
+};
+
+/// Accesses of one loop that step through one object together.
 struct LoopRange {
   Value *Root;
   const SCEV *Start;
   APInt Step;
-  int64_t Low = 0;  // Lowest access start.
-  int64_t Last = 0; // Start of the access that ends last.
-  int64_t End = 0;  // End of the highest checked byte.
-  CheckedOperand LowAccess;  // The access at Low.
-  CheckedOperand LastAccess; // The access at Last.
+  AccessRange Bytes;
   SmallVector<Instruction *, 4> Members;
 };
 
-/// A LoopRange whose operands have been expanded in the loop's preheader.
-struct ExpandedLoopRange {
+/// Accesses of one basic block that all execute once the first one is reached,
+/// at constant distances from its address.
+struct AccessGroup {
+  struct Member {
+    CheckedOperand Access;
+    int64_t Offset;
+  };
+  const SCEV *Start;
+  SmallVector<Member, 4> Members;
+};
+
+/// The operands of one check for several accesses.
+struct RangeCheck {
   Value *Root;
   Value *Offset; // Lowest access start, relative to Root.
   Value *Length; // Bytes from there to the end of the highest checked byte.
@@ -263,9 +298,24 @@ private:
   bool instrumentFunction(Function &F, FunctionAnalysisManager &FAM);
   void planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
                       ArrayRef<CheckedOperand> Operands,
-                      SmallVectorImpl<ExpandedLoopRange> &Ranges,
+                      SmallVectorImpl<RangeCheck> &Ranges,
                       SmallPtrSetImpl<Instruction *> &Covered);
-  void emitLoopRangeCheck(const ExpandedLoopRange &Range);
+  SmallVector<AccessGroup, 0>
+  planAccessGroups(Function &F, FunctionAnalysisManager &FAM,
+                   ArrayRef<CheckedOperand> Operands);
+  bool emitAccessGroupCheck(AccessGroup &Group,
+                            SmallPtrSetImpl<Instruction *> &Covered);
+  void emitRangeCheck(const RangeCheck &Range);
+  /// The width to check, or zero to check only the start address.
+  uint64_t getCheckedSize(TypeSize AccessSize) const {
+    return Options.CheckWholeAccess ? AccessSize.getFixedValue() : 0;
+  }
+  /// The bytes that a range check must cover for an access of this width.
+  int64_t getCheckedBytes(TypeSize AccessSize) const {
+    return std::max<uint64_t>(getCheckedSize(AccessSize), 1);
+  }
+  static bool isStaticallyInBounds(const BoundsRecord &PtrBounds,
+                                   uint64_t FixedAccessSize, CheckKind Kind);
   void collectOperands(Instruction *I,
                        SmallVectorImpl<CheckedOperand> &Operands);
   bool instrumentTemporal(const CheckedOperand &Access);
@@ -924,6 +974,19 @@ bool FlexFatSanitizer::doesIntEscape(Value *V,
   return false;
 }
 
+bool FlexFatSanitizer::isStaticallyInBounds(const BoundsRecord &PtrBounds,
+                                            uint64_t FixedAccessSize,
+                                            CheckKind Kind) {
+  if (!PtrBounds.StaticUpperBound)
+    return false;
+  // StaticUpperBound describes the requested object, not its allocation
+  // slot. The reserved trailing byte makes its exact one-past escape valid.
+  // Keep scalar point accesses at that offset dynamically checked and
+  // preserve width-aware access elision.
+  return isEscapeCheck(Kind) ? FixedAccessSize <= *PtrBounds.StaticUpperBound
+                             : FixedAccessSize < *PtrBounds.StaticUpperBound;
+}
+
 bool FlexFatSanitizer::instrumentPointerCheck(Instruction *I, Value *Ptr,
                                               uint64_t FixedAccessSize,
                                               Value *DynAccessSize,
@@ -933,17 +996,8 @@ bool FlexFatSanitizer::instrumentPointerCheck(Instruction *I, Value *Ptr,
     return false;
   markInstrumented(I);
 
-  if (!DynAccessSize && PtrBounds.StaticUpperBound) {
-    // StaticUpperBound describes the requested object, not its allocation
-    // slot. The reserved trailing byte makes its exact one-past escape valid.
-    // Keep scalar point accesses at that offset dynamically checked and
-    // preserve width-aware access elision.
-    bool IsStaticallyValid =
-        isEscapeCheck(Kind) ? FixedAccessSize <= *PtrBounds.StaticUpperBound
-                            : FixedAccessSize < *PtrBounds.StaticUpperBound;
-    if (IsStaticallyValid)
-      return false;
-  }
+  if (!DynAccessSize && isStaticallyInBounds(PtrBounds, FixedAccessSize, Kind))
+    return false;
 
   IRBuilder<> IRB(I);
   IRB.SetNoSanitizeMetadata();
@@ -986,9 +1040,8 @@ bool FlexFatSanitizer::instrumentMemoryAccess(Instruction *I, Value *Ptr,
     return instrumentPointerCheck(I, Ptr, 0,
                                   B.CreateTypeSize(IntptrTy, AccessSize), Kind);
   }
-  uint64_t CheckedSize =
-      Options.CheckWholeAccess ? AccessSize.getFixedValue() : 0;
-  return instrumentPointerCheck(I, Ptr, CheckedSize, nullptr, Kind);
+  return instrumentPointerCheck(I, Ptr, getCheckedSize(AccessSize), nullptr,
+                                Kind);
 }
 
 std::pair<Value *, Value *>
@@ -1424,11 +1477,10 @@ static uint64_t getCountIfTooSmall(ScalarEvolution &SE, const Loop *L,
 // checking each access: the range check reports an error exactly when one of
 // the checks it replaces would have. This needs an iteration count that is
 // exact, or one that is too small only when it already exceeds every slot.
-void FlexFatSanitizer::planLoopRanges(
-    Function &F, FunctionAnalysisManager &FAM,
-    ArrayRef<CheckedOperand> Operands,
-    SmallVectorImpl<ExpandedLoopRange> &Ranges,
-    SmallPtrSetImpl<Instruction *> &Covered) {
+void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
+                                      ArrayRef<CheckedOperand> Operands,
+                                      SmallVectorImpl<RangeCheck> &Ranges,
+                                      SmallPtrSetImpl<Instruction *> &Covered) {
   auto &LI = FAM.getResult<LoopAnalysis>(F);
   if (LI.empty())
     return;
@@ -1489,8 +1541,6 @@ void FlexFatSanitizer::planLoopRanges(
     AddedHelperIR = true;
   }
 
-  // Keeps every constant below well inside 64 bits.
-  constexpr uint64_t MaxConstant = 1ULL << 20;
   SCEVExpander Expander(SE, "flexfat.loop", /*PreserveLCSSA=*/false);
   for (auto &[L, Accesses] : LoopAccesses) {
     Instruction *InsertBefore = L->getLoopPreheader()->getTerminator();
@@ -1516,12 +1566,13 @@ void FlexFatSanitizer::planLoopRanges(
       APInt Step(64, 0);
       bool Linear = SE.getTypeSizeInBits(Start->getType()) == 64 &&
                     Op.Pointer->getType()->getPointerAddressSpace() == 0 &&
-                    !Size.isScalable() && Size.getFixedValue() <= MaxConstant;
+                    !Size.isScalable() &&
+                    Size.getFixedValue() <= MaxRangeConstant;
       if (auto *AR = dyn_cast<SCEVAddRecExpr>(Start);
           Linear && AR && AR->getLoop() == L) {
         auto *StepC = dyn_cast<SCEVConstant>(AR->getStepRecurrence(SE));
-        Linear =
-            AR->isAffine() && StepC && StepC->getAPInt().abs().ule(MaxConstant);
+        Linear = AR->isAffine() && StepC &&
+                 StepC->getAPInt().abs().ule(MaxRangeConstant);
         if (Linear)
           Step = StepC->getAPInt();
         Start = AR->getStart();
@@ -1541,34 +1592,23 @@ void FlexFatSanitizer::planLoopRanges(
         continue;
       }
 
-      // Without whole-access checks, only the first byte must be in bounds.
-      int64_t Checked = Options.CheckWholeAccess ? Size.getFixedValue() : 1;
       LoopRange *Group = nullptr;
       int64_t Delta = 0;
       for (LoopRange &G : Groups) {
         if (G.Root != Root->getValue() || G.Step != Step)
           continue;
         auto Difference = SE.computeConstantDifference(Start, G.Start);
-        if (Difference && Difference->abs().ule(MaxConstant)) {
+        if (Difference && Difference->abs().ule(MaxRangeConstant)) {
           Group = &G;
           Delta = Difference->getSExtValue();
           break;
         }
       }
       if (!Group) {
-        Groups.push_back(
-            {Root->getValue(), Start, Step, 0, 0, Checked, Op, Op, {}});
+        Groups.push_back({Root->getValue(), Start, Step, {}, {}});
         Group = &Groups.back();
       }
-      if (Delta < Group->Low) {
-        Group->Low = Delta;
-        Group->LowAccess = Op;
-      }
-      if (Delta + Checked > Group->End) {
-        Group->Last = Delta;
-        Group->LastAccess = Op;
-        Group->End = Delta + Checked;
-      }
+      Group->Bytes.add(Op, Delta, getCheckedBytes(Size));
       Group->Members.push_back(Op.Inst);
     }
     if (Groups.empty())
@@ -1604,13 +1644,13 @@ void FlexFatSanitizer::planLoopRanges(
       Value *Travel = B.CreateMul(Steps, Const(Stride), "flexfat.loop.travel");
       if (G.Step.isNegative())
         Offset = B.CreateSub(Offset, Travel);
-      Value *Low = B.CreateAdd(Offset, Const(G.Low), "flexfat.loop.low");
-      Value *Last = B.CreateAdd(B.CreateAdd(Offset, Travel), Const(G.Last),
-                                "flexfat.loop.last");
-      Value *Length =
-          B.CreateAdd(Travel, Const(G.End - G.Low), "flexfat.loop.length");
-      Ranges.push_back(
-          {G.Root, Low, Length, Last, InsertBefore, G.LowAccess, G.LastAccess});
+      Value *Low = B.CreateAdd(Offset, Const(G.Bytes.Low), "flexfat.loop.low");
+      Value *Last = B.CreateAdd(B.CreateAdd(Offset, Travel),
+                                Const(G.Bytes.Last), "flexfat.loop.last");
+      Value *Length = B.CreateAdd(Travel, Const(G.Bytes.End - G.Bytes.Low),
+                                  "flexfat.loop.length");
+      Ranges.push_back({G.Root, Low, Length, Last, InsertBefore,
+                        G.Bytes.LowAccess, G.Bytes.LastAccess});
       Covered.insert_range(G.Members);
       ++NumLoopRangeChecks;
       NumLoopAccessesCovered += G.Members.size();
@@ -1621,7 +1661,96 @@ void FlexFatSanitizer::planLoopRanges(
     markNoSanitize(I);
 }
 
-void FlexFatSanitizer::emitLoopRangeCheck(const ExpandedLoopRange &Range) {
+// Find accesses of one basic block whose addresses differ by constants. Like
+// planLoopRanges, this needs analyses that are still valid.
+//
+// Every member is certain to execute once the first is reached, so one check
+// before the first reports an error exactly when a member's own check would.
+SmallVector<AccessGroup, 0>
+FlexFatSanitizer::planAccessGroups(Function &F, FunctionAnalysisManager &FAM,
+                                   ArrayRef<CheckedOperand> Operands) {
+  auto &SE = FAM.getResult<ScalarEvolutionAnalysis>(F);
+  SmallVector<AccessGroup, 0> Groups;
+  // Groups that can still grow, least recently used first. The limit keeps
+  // large blocks linear.
+  constexpr unsigned MaxOpenGroups = 16;
+  SmallVector<unsigned, MaxOpenGroups> Open;
+  Instruction *Previous = nullptr;
+  for (const CheckedOperand &Op : Operands) {
+    if (!Op.AccessTy)
+      continue;
+    // Operands are in program order. A new block, or an instruction that may
+    // not reach the next one, ends every group.
+    if (!Previous || Previous->getParent() != Op.Inst->getParent() ||
+        !isGuaranteedToTransferExecutionToSuccessor(
+            Previous->getIterator(), Op.Inst->getIterator(), UINT_MAX))
+      Open.clear();
+    Previous = Op.Inst;
+
+    TypeSize Size = DL.getTypeStoreSize(Op.AccessTy);
+    if (Size.isScalable() || Size.getFixedValue() > MaxRangeConstant ||
+        Op.Pointer->getType()->getPointerAddressSpace() != 0 ||
+        isDefinitelyNonFlexFat(Op.Pointer))
+      continue;
+    const SCEV *Start = SE.getSCEV(Op.Pointer);
+    if (SE.getTypeSizeInBits(Start->getType()) != 64)
+      continue;
+
+    // An equal pointer base is part of a constant difference.
+    std::optional<APInt> Offset;
+    auto It = find_if(reverse(Open), [&](unsigned G) {
+      Offset = SE.computeConstantDifference(Start, Groups[G].Start);
+      return Offset && Offset->abs().ule(MaxRangeConstant);
+    });
+    unsigned Index = Groups.size();
+    if (It != Open.rend()) {
+      Index = *It;
+      Open.erase(std::next(It).base());
+    } else {
+      if (Open.size() == MaxOpenGroups)
+        Open.erase(Open.begin());
+      Groups.push_back({Start, {}});
+      Offset = APInt(64, 0);
+    }
+    Groups[Index].Members.push_back({Op, Offset->getSExtValue()});
+    Open.push_back(Index);
+  }
+  return Groups;
+}
+
+// Emit one check before the first member of Group and add the members to
+// Covered. Members that need no check take no part, and a lone one keeps its
+// own.
+bool FlexFatSanitizer::emitAccessGroupCheck(
+    AccessGroup &Group, SmallPtrSetImpl<Instruction *> &Covered) {
+  auto &Members = Group.Members;
+  auto Size = [&](const AccessGroup::Member &M) {
+    return DL.getTypeStoreSize(M.Access.AccessTy);
+  };
+  if (Members.size() > 1)
+    erase_if(Members, [&](const AccessGroup::Member &M) {
+      return isStaticallyInBounds(getBounds(M.Access.Pointer),
+                                  getCheckedSize(Size(M)), M.Access.Kind);
+    });
+  if (Members.size() < 2)
+    return false;
+
+  AccessRange Bytes;
+  const AccessGroup::Member &First = Members.front();
+  for (const AccessGroup::Member &M : Members) {
+    Bytes.add(M.Access, M.Offset - First.Offset, getCheckedBytes(Size(M)));
+    Covered.insert(M.Access.Inst);
+  }
+  auto Const = [&](int64_t V) { return ConstantInt::getSigned(IntptrTy, V); };
+  emitRangeCheck({First.Access.Pointer, Const(Bytes.Low),
+                  Const(Bytes.End - Bytes.Low), Const(Bytes.Last),
+                  First.Access.Inst, Bytes.LowAccess, Bytes.LastAccess});
+  ++NumGroupChecks;
+  NumGroupAccessesCovered += Members.size();
+  return true;
+}
+
+void FlexFatSanitizer::emitRangeCheck(const RangeCheck &Range) {
   BoundsRecord RootBounds = getBounds(Range.Root);
   // Scalar evolution may prove that the object is a stack or global one.
   if (RootBounds.Kind == BaseKind::NonFlexFat)
@@ -1683,18 +1812,22 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
     return shouldSkipInstruction(Op.Inst);
   });
 
-  // A loop may free the object, so temporal modes keep every check in place.
-  SmallVector<ExpandedLoopRange, 4> LoopRanges;
+  // The object may be freed between two accesses, so temporal modes keep every
+  // check in place.
+  SmallVector<RangeCheck, 4> LoopRanges;
+  SmallVector<AccessGroup, 0> Groups;
   SmallPtrSet<Instruction *, 16> Covered;
-  if (Options.LoopRangeChecks && !Options.hasTBI() && !F.hasOptNone()) {
-    planLoopRanges(F, FAM, Operands, LoopRanges, Covered);
+  auto RemoveCovered = [&] {
     erase_if(Operands, [&](const CheckedOperand &Op) {
       return Op.AccessTy && Covered.contains(Op.Inst);
     });
-    for (Instruction *I : Covered)
-      markInstrumented(I);
-    for (const ExpandedLoopRange &Range : LoopRanges)
-      emitLoopRangeCheck(Range);
+  };
+  if (Options.LoopRangeChecks && !Options.hasTBI() && !F.hasOptNone()) {
+    planLoopRanges(F, FAM, Operands, LoopRanges, Covered);
+    RemoveCovered();
+    Groups = planAccessGroups(F, FAM, Operands);
+    for (const RangeCheck &Range : LoopRanges)
+      emitRangeCheck(Range);
     Modified |= !LoopRanges.empty();
   }
 
@@ -1705,6 +1838,12 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
     if (Ptr->getType()->isPointerTy())
       (void)getBounds(Ptr);
   }
+
+  for (AccessGroup &Group : Groups)
+    Modified |= emitAccessGroupCheck(Group, Covered);
+  RemoveCovered();
+  for (Instruction *I : Covered)
+    markInstrumented(I);
 
   for (const CheckedOperand &A : TemporalAccesses)
     if (!shouldSkipInstruction(A.Inst)) {

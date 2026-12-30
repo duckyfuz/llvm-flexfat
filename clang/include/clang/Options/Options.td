@@ -2548,8 +2548,8 @@ defm sanitize_flexfat_check_whole_access : BoolOption<"f", "sanitize-flexfat-che
   BothFlags<[], [ClangOption], " FlexFat whole-access spatial checking">>, Group<f_clang_Group>;
 defm sanitize_flexfat_loop_range_checks : BoolOption<"f", "sanitize-flexfat-loop-range-checks",
   CodeGenOpts<"SanitizeFlexFatLoopRangeChecks">, DefaultTrue,
-  PosFlag<SetTrue, [], [ClangOption, CC1Option], "Check linear loop accesses once before the loop in FlexFat (default)">,
-  NegFlag<SetFalse, [], [ClangOption, CC1Option], "Check every loop access separately in FlexFat">>, Group<f_clang_Group>;
+  PosFlag<SetTrue, [], [ClangOption, CC1Option], "Check linear loop accesses and nearby accesses of one block together in FlexFat (default)">,
+  NegFlag<SetFalse, [], [ClangOption, CC1Option], "Check every access separately in FlexFat">>, Group<f_clang_Group>;
 def fsanitize_flexfat_check_interior_free : Flag<["-"], "fsanitize-flexfat-check-interior-free">,
   Group<f_clang_Group>, HelpText<"Link the FlexFat runtime that reports interior frees (default)">;
 def fno_sanitize_flexfat_check_interior_free : Flag<["-"], "fno-sanitize-flexfat-check-interior-free">,
