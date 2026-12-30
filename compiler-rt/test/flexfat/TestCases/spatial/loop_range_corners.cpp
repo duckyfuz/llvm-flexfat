@@ -11,6 +11,9 @@
 // RUN: %clangxx_flexfat -O3 -fno-vectorize %s -o %t.O3.on
 // RUN: %clangxx_flexfat -O3 -fno-sanitize-flexfat-loop-range-checks %s -o %t.vec.off
 // RUN: %clangxx_flexfat -O3 %s -o %t.vec.on
+// The optimizer may assume that some of these loops end, and simplify them.
+// RUN: %clangxx_flexfat -O1 -DEXACT -fno-finite-loops -fno-sanitize-flexfat-loop-range-checks %s -o %t.inf.off
+// RUN: %clangxx_flexfat -O1 -DEXACT -fno-finite-loops %s -o %t.inf.on
 // RUN: %run %t.O1.off > %t.O1.expected
 // RUN: FileCheck %s --implicit-check-not=WRONG < %t.O1.expected
 // RUN: %run %t.O1.on > %t.O1.actual
@@ -21,6 +24,10 @@
 // RUN: %run %t.vec.off > %t.vec.expected
 // RUN: %run %t.vec.on > %t.vec.actual
 // RUN: diff %t.vec.expected %t.vec.actual
+// RUN: %run %t.inf.off > %t.inf.expected
+// RUN: FileCheck %s --check-prefix=INF --implicit-check-not=WRONG < %t.inf.expected
+// RUN: %run %t.inf.on > %t.inf.actual
+// RUN: diff %t.inf.expected %t.inf.actual
 
 #include "../flexfat_test.h"
 
@@ -102,6 +109,20 @@ LOOP walk_2_ints(char *base, long offset, long n) {
     *q ^= 1;
   return 0;
 }
+// The end is n bytes away, which may not be a whole number of elements.
+LOOP walk_bytes(char *base, long offset, long n) {
+  int *p = (int *)(base + offset);
+  for (int *q = p, *end = (int *)(base + offset + n); q != end; ++q)
+    *q ^= 1;
+  return 0;
+}
+// The optimizer turns this into i != 0.
+LOOP gt_down_4(char *base, long offset, long n) {
+  char *p = base + offset;
+  for (size_t i = n; i > 0; i -= 4)
+    p[i] ^= 1;
+  return 0;
+}
 
 // Bounds near the end of the counter's range, or in the other direction.
 LOOP le_minus_1(char *base, long offset, long n) {
@@ -145,6 +166,28 @@ LOOP lt_away(char *base, long offset, long n) {
   char *p = base + offset;
   for (long i = 9; i < n; i--)
     p[i] ^= 1;
+  return 0;
+}
+LOOP ge_down_shorts(char *base, long offset, long n) {
+  short *p = (short *)(base + offset);
+  long sum = 0;
+  for (unsigned i = 9; i >= (unsigned)n; i--)
+    sum += p[i];
+  return sum;
+}
+// A narrow counter wraps around after a few accesses.
+LOOP le_byte(char *base, long offset, long n) {
+  char *p = base + offset;
+  unsigned char i = 250;
+  do
+    p[i - 250] ^= 1;
+  while (++i <= (unsigned char)n);
+  return 0;
+}
+LOOP lt_byte_2(char *base, long offset, long n) {
+  char *p = base + offset;
+  for (unsigned char i = 250; i < (unsigned char)n; i += 2)
+    p[i - 250] ^= 1;
   return 0;
 }
 
@@ -264,6 +307,10 @@ struct {
     {"walk_2", walk_2, {{0, 8}, {0, 64}, {0, 7}, {0, 61}}, 2, {{0, 1, "rw"}}},
     {"walk_2_ints", walk_2_ints, {{0, 4}, {0, 16}, {0, 5}, {0, 15}}, 8,
      {{0, 4, "rw"}}},
+    {"walk_bytes", walk_bytes, {{0, 16}, {0, 64}, {0, 68}, {0, 18}, {0, 63}}, 4,
+     {{0, 4, "rw"}}},
+    {"gt_down_4", gt_down_4, {{0, 8}, {0, 60}, {0, 64}, {0, 7}}, -4,
+     {{0, 1, "rw"}}, [](long n) { return n; }},
     {"le_minus_1", le_minus_1, {{0, 5}, {0, 63}, {0, 64}}, 1,
      {{0, 1, "rw"}}},
     {"le_minus_4", le_minus_4, {{0, 8}, {0, 63}, {0, 68}, {0, 3}}, 4,
@@ -278,6 +325,12 @@ struct {
      {{0, 1, "rw"}}, [](long n) { return n % 256; }},
     {"lt_away", lt_away, {{0, 5}, {0, 9}, {0, 10}, {0, 20}}, -1,
      {{0, 1, "rw"}}, [](long) { return 9L; }},
+    {"ge_down_shorts", ge_down_shorts, {{0, 5}, {44, 5}, {46, 5}, {0, 0}}, -2,
+     {{0, 2, "r"}}, [](long) { return 18L; }},
+    {"le_byte", le_byte, {{0, 253}, {58, 254}, {59, 254}, {0, 255}}, 1,
+     {{0, 1, "rw"}}},
+    {"lt_byte_2", lt_byte_2, {{0, 253}, {58, 254}, {59, 254}, {0, 255}}, 2,
+     {{0, 1, "rw"}}},
 
     {"longs_up", longs_up,
      {{0, 7}, {0, 9}, {0, 1L << 45}, {0, 1L << 60}, {0, (1L << 61) + 1},
@@ -419,3 +472,14 @@ int main() {
 // CHECK: mapping offset=0 n=9223372036854775807 segfault
 // CHECK: null offset=0 n=5 segfault
 // CHECK: foreign_malloc offset=-1 n=100 ok
+
+// INF: walk_bytes offset=0 n=64 ok
+// INF: walk_bytes offset=0 n=18 error
+// INF: gt_down_4 offset=0 n=60 ok
+// INF: gt_down_4 offset=0 n=7 error
+// INF: ge_down_shorts offset=0 n=5 ok
+// INF: ge_down_shorts offset=0 n=0 error
+// INF: le_byte offset=0 n=253 ok
+// INF: le_byte offset=0 n=255 error
+// INF: lt_byte_2 offset=0 n=253 ok
+// INF: lt_byte_2 offset=0 n=255 error

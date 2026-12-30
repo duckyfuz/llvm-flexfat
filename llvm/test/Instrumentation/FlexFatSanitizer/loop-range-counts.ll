@@ -276,6 +276,88 @@ exit:
   ret void
 }
 
+; Each step is one element, but the end may be inside an element.
+define void @pointer_ne_element(ptr %p, i64 %n) mustprogress {
+; CHECK-LABEL: define void @pointer_ne_element(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  %end = getelementptr i8, ptr %p, i64 %n
+  br label %loop
+loop:
+  %q = phi ptr [ %p, %entry ], [ %next, %loop ]
+  store i8 0, ptr %q
+  %next = getelementptr inbounds i32, ptr %q, i64 1
+  %more = icmp ne ptr %next, %end
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; An extended unsigned bound can still be zero.
+define void @uge_minimum_extended(ptr %p, i32 %n) mustprogress {
+; CHECK-LABEL: define void @uge_minimum_extended(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  %bound = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 9, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add nsw i64 %i, -1
+  %done = icmp ult i64 %next, %bound
+  br i1 %done, label %exit, label %loop
+exit:
+  ret void
+}
+
+; A narrow counter wraps around long before the address leaves a large object.
+define void @ule_maximum_narrow(ptr %p, i8 %n) mustprogress {
+; CHECK-LABEL: define void @ule_maximum_narrow(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i8 [ 0, %entry ], [ %next, %loop ]
+  %q = phi ptr [ %p, %entry ], [ %q.next, %loop ]
+  store i8 0, ptr %q
+  %q.next = getelementptr i8, ptr %q, i64 1
+  %next = add i8 %i, 1
+  %more = icmp ule i8 %next, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+define void @ult_step_2_narrow(ptr %p, i8 %n) mustprogress {
+; CHECK-LABEL: define void @ult_step_2_narrow(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i8 [ 0, %entry ], [ %next, %loop ]
+  %q = phi ptr [ %p, %entry ], [ %q.next, %loop ]
+  store i8 0, ptr %q
+  %q.next = getelementptr i8, ptr %q, i64 1
+  %next = add i8 %i, 2
+  %more = icmp ult i8 %next, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
 ;; The count is exact: one check before the loop is enough.
 
 define void @ne_step_1(ptr %p, i64 %n) mustprogress {
