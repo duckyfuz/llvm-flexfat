@@ -461,6 +461,7 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
     markNoSanitize(OobTerm);
   }
   IRBuilder<> OobIRB(OobTerm);
+  OobIRB.SetCurrentDebugLocation(IRB.getCurrentDebugLocation());
   OobIRB.SetNoSanitizeMetadata();
   Value *IsWriteVal = OobIRB.getInt32(Kind == CheckKind::Write);
   // A range can start in bounds. The access that ends last is then out of
@@ -1627,6 +1628,7 @@ void FlexFatSanitizer::emitLoopRangeCheck(const ExpandedLoopRange &Range) {
     return;
   IRBuilder<> B(Range.InsertBefore);
   B.SetNoSanitizeMetadata();
+  B.SetCurrentDebugLocation(Range.LastAccess.Inst->getDebugLoc());
   Value *RootInt = rawPointer(B, Range.Root);
   Value *BaseInt = rawPointer(B, RootBounds.CompanionBase);
   Value *Size = getBaseSize(B, RootBounds.CompanionBase, BaseInt);
