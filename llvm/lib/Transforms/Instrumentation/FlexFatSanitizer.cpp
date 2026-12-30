@@ -362,8 +362,8 @@ private:
   void emitOobCheck(IRBuilder<> &IRB, Value *PtrInt, Value *Base,
                     Value *AllocSize, uint64_t FixedAccessSize,
                     Value *DynAccessSize, Instruction *InsertBefore,
-                    CheckKind Kind, Value *LastPtrInt = nullptr,
-                    CheckKind LastKind = CheckKind::Read);
+                    CheckKind Kind, const RangeCheck *Range = nullptr,
+                    Value *LastPtrInt = nullptr);
 
 #ifdef FLEXFAT_CUSTOM_CONFIG
   // Build the IR to compute (AllocSize, Base) using runtime table lookups when
@@ -462,12 +462,10 @@ FlexFatSanitizer::emitDynamicSlotMagic(IRBuilder<> &IRB, Value *PtrInt,
 
 #endif // FLEXFAT_CUSTOM_CONFIG
 
-void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
-                                    Value *Base, Value *AllocSize,
-                                    uint64_t FixedAccessSize,
-                                    Value *DynAccessSize,
-                                    Instruction *InsertBefore, CheckKind Kind,
-                                    Value *LastPtrInt, CheckKind LastKind) {
+void FlexFatSanitizer::emitOobCheck(
+    IRBuilder<> &IRB, Value *PtrInt, Value *Base, Value *AllocSize,
+    uint64_t FixedAccessSize, Value *DynAccessSize, Instruction *InsertBefore,
+    CheckKind Kind, const RangeCheck *Range, Value *LastPtrInt) {
   // The allocator reserves a trailing byte in every mode. Keep it available
   // for legal one-past escapes, but exclude it from memory accesses.
   Value *AccessBound = !isEscapeCheck(Kind)
@@ -498,32 +496,53 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
   // fails the check. Test for that only after a failure: the weights keep both
   // conditions from being merged into the hot path.
   Instruction *OobTerm = SplitBlockAndInsertIfThen(
-      IsOOB, InsertBefore, /*Unreachable=*/!LastPtrInt,
-      LastPtrInt ? MDBuilder(M.getContext()).createUnlikelyBranchWeights()
-                 : nullptr);
+      IsOOB, InsertBefore, /*Unreachable=*/!Range,
+      Range ? MDBuilder(M.getContext()).createUnlikelyBranchWeights()
+            : nullptr);
   markNoSanitize(OobTerm);
-  if (LastPtrInt) {
-    IRBuilder<> B(OobTerm);
+  auto Report = [&](Instruction *Before, Value *Pointer, Value *IsWrite,
+                    DebugLoc Loc) {
+    IRBuilder<> B(Before);
+    B.SetCurrentDebugLocation(Loc);
     B.SetNoSanitizeMetadata();
-    OobTerm = SplitBlockAndInsertIfThen(
-        B.CreateICmpNE(AllocSize, ConstantInt::getSigned(IntptrTy, -1)),
-        OobTerm, /*Unreachable=*/true);
-    markNoSanitize(OobTerm);
+    return B.CreateCall(getReportOobFn(),
+                        {Pointer, Base, AccessBound, IsWrite});
+  };
+  auto IsWrite = [&](CheckKind K) {
+    return IRB.getInt32(K == CheckKind::Write);
+  };
+  if (!Range) {
+    Report(OobTerm, PtrInt, IsWrite(Kind), IRB.getCurrentDebugLocation());
+    return;
   }
-  IRBuilder<> OobIRB(OobTerm);
-  OobIRB.SetCurrentDebugLocation(IRB.getCurrentDebugLocation());
-  OobIRB.SetNoSanitizeMetadata();
-  Value *IsWriteVal = OobIRB.getInt32(Kind == CheckKind::Write);
+
+  IRBuilder<> B(OobTerm);
+  B.SetNoSanitizeMetadata();
+  OobTerm = SplitBlockAndInsertIfThen(
+      B.CreateICmpNE(AllocSize, ConstantInt::getSigned(IntptrTy, -1)), OobTerm,
+      /*Unreachable=*/true);
+  markNoSanitize(OobTerm);
   // A range can start in bounds. The access that ends last is then out of
-  // bounds itself.
-  if (LastPtrInt) {
-    Value *LowIsOOB = OobIRB.CreateICmpUGE(Diff, AccessBound);
-    PtrInt = OobIRB.CreateSelect(LowIsOOB, PtrInt, LastPtrInt);
-    if (LastKind != Kind)
-      IsWriteVal = OobIRB.CreateSelect(
-          LowIsOOB, IsWriteVal, OobIRB.getInt32(LastKind == CheckKind::Write));
+  // bounds itself. Report the one or the other, from where it is.
+  B.SetInsertPoint(OobTerm);
+  Value *LowIsOOB = B.CreateICmpUGE(Diff, AccessBound);
+  Value *LowIsWrite = IsWrite(Range->LowAccess.Kind);
+  Value *LastIsWrite = IsWrite(Range->LastAccess.Kind);
+  DebugLoc LowLoc = Range->LowAccess.Inst->getDebugLoc();
+  DebugLoc LastLoc = Range->LastAccess.Inst->getDebugLoc();
+  if (LowLoc == LastLoc) {
+    Value *Pointer = B.CreateSelect(LowIsOOB, PtrInt, LastPtrInt);
+    if (LowIsWrite != LastIsWrite)
+      LowIsWrite = B.CreateSelect(LowIsOOB, LowIsWrite, LastIsWrite);
+    Report(OobTerm, Pointer, LowIsWrite, LowLoc);
+    return;
   }
-  OobIRB.CreateCall(getReportOobFn(), {PtrInt, Base, AccessBound, IsWriteVal});
+  Instruction *LowTerm =
+      SplitBlockAndInsertIfThen(LowIsOOB, OobTerm, /*Unreachable=*/true);
+  markNoSanitize(LowTerm);
+  // Merged calls would lose their locations.
+  Report(LowTerm, PtrInt, LowIsWrite, LowLoc)->setCannotMerge();
+  Report(OobTerm, LastPtrInt, LastIsWrite, LastLoc)->setCannotMerge();
 }
 
 bool FlexFatSanitizer::shouldSkipInstruction(const Instruction *I) const {
@@ -1771,8 +1790,8 @@ void FlexFatSanitizer::emitRangeCheck(const RangeCheck &Range) {
   Value *BaseInt = rawPointer(B, RootBounds.CompanionBase);
   Value *Size = getBaseSize(B, RootBounds.CompanionBase, BaseInt);
   emitOobCheck(B, B.CreateAdd(RootInt, Range.Offset), BaseInt, Size, 0,
-               Range.Length, Range.InsertBefore, Range.LowAccess.Kind,
-               B.CreateAdd(RootInt, Range.Last), Range.LastAccess.Kind);
+               Range.Length, Range.InsertBefore, Range.LowAccess.Kind, &Range,
+               B.CreateAdd(RootInt, Range.Last));
 }
 
 bool FlexFatSanitizer::instrumentFunction(Function &F,
