@@ -252,10 +252,11 @@ LOOP foreign_unsigned(char *base, long offset, long n) {
     sum += p[i];
   return sum;
 }
-// Too large for the allocator. The long before the block holds its size.
+// Too large for a POW2 slot. The long before the block holds its size. Custom
+// layouts may have a slot for it, which leaves nothing to test.
 LOOP foreign_malloc(char *, long offset, long n) {
   long *p = (long *)malloc(opaque(3UL << 29));
-  if (!p)
+  if (!p || isManaged(p))
     return 0;
   opaque(p); // Keeps the loads from uninitialized memory.
   long sum = 0;
