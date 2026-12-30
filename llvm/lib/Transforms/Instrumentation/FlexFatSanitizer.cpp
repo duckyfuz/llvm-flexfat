@@ -33,6 +33,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Type.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -48,6 +49,7 @@
 #include "flexfat/flexfat_layout.h"
 
 using namespace llvm;
+using namespace llvm::PatternMatch;
 
 #define DEBUG_TYPE "flexfat"
 
@@ -64,6 +66,8 @@ STATISTIC(NumLoopRejectConditional,
           "Number of loop accesses kept: access is conditional");
 STATISTIC(NumLoopRejectTripCount,
           "Number of loop accesses kept: unknown iteration count");
+STATISTIC(NumLoopRejectInexact,
+          "Number of loop accesses kept: iteration count may be too small");
 STATISTIC(NumLoopRejectAddress,
           "Number of loop accesses kept: address is not linear");
 
@@ -342,6 +346,11 @@ private:
   static constexpr uint64_t kTemporalShadowOffset = FLEXFAT_TEMPORAL_SHADOW_OFFSET;
 #endif
   static constexpr uint64_t UserAddressLimit = FLEXFAT_USER_ADDRESS_LIMIT;
+  static constexpr uint64_t MaxSlotSize = FLEXFAT_REGION_SIZE / 4;
+  // The bytes to follow a longer walk for. They exceed every slot, and lead to
+  // valid addresses from any slot in either direction.
+  static constexpr uint64_t MaxWalk = RegionBase / 2;
+  static_assert(MaxSlotSize < MaxWalk / 2);
   static constexpr uint64_t ManagedTableBegin = RegionBase >> RegionSizeLog;
 };
 
@@ -1271,6 +1280,119 @@ bool FlexFatSanitizer::instrumentTemporal(const CheckedOperand &Access) {
   return true;
 }
 
+/// Whether V is X - (X % Step ? X % Step : Step), a multiple of the power of
+/// two Step. A vectorized loop that must leave iterations to its remainder ends
+/// there.
+static bool isMultipleBelow(Value *V, const APInt &Step) {
+  Value *X, *Rem;
+  if (match(V,
+            m_Sub(m_Value(X), m_Select(m_SpecificICmp(ICmpInst::ICMP_EQ,
+                                                      m_Value(Rem), m_Zero()),
+                                       m_SpecificInt(Step), m_Deferred(Rem)))))
+    return match(Rem, m_And(m_Specific(X), m_SpecificInt(Step - 1)));
+  // The combined form for a step of two.
+  return Step == 2 && match(V, m_c_Add(m_Or(m_Value(X), m_SpecificInt(-Step)),
+                                       m_Deferred(X)));
+}
+
+/// A lower bound on the computed iteration count of L in those cases in which
+/// it is too small: all ones if it never is, zero if nothing is known.
+///
+/// Scalar evolution may assume that a loop ends and that its counter does not
+/// wrap around, but a loop that breaks these assumptions leaves the object and
+/// must be reported. Judge the count by the exit condition alone: the counter
+/// has the values Start, Start + Step, ... modulo 2^BitWidth.
+static uint64_t getCountIfTooSmall(ScalarEvolution &SE, const Loop *L,
+                                   Value *Cond, bool ExitIfTrue) {
+  // The smaller count of two conditions is used if either one ends the loop.
+  Value *A, *B;
+  if (ExitIfTrue ? match(Cond, m_LogicalOr(m_Value(A), m_Value(B)))
+                 : match(Cond, m_LogicalAnd(m_Value(A), m_Value(B))))
+    return std::min(getCountIfTooSmall(SE, L, A, ExitIfTrue),
+                    getCountIfTooSmall(SE, L, B, ExitIfTrue));
+
+  auto *Cmp = dyn_cast<ICmpInst>(Cond);
+  if (!Cmp || !SE.isSCEVable(Cmp->getOperand(0)->getType()))
+    return 0;
+  CmpInst::Predicate Pred =
+      ExitIfTrue ? Cmp->getInversePredicate() : Cmp->getPredicate();
+  const SCEV *Counter = SE.getSCEV(Cmp->getOperand(0));
+  Value *BoundValue = Cmp->getOperand(1);
+  const SCEV *Bound = SE.getSCEV(BoundValue);
+  if (SE.isLoopInvariant(Counter, L)) {
+    std::swap(Counter, Bound);
+    BoundValue = Cmp->getOperand(0);
+    Pred = CmpInst::getSwappedPredicate(Pred);
+  }
+  auto *AR = dyn_cast<SCEVAddRecExpr>(Counter);
+  if (!AR || AR->getLoop() != L || !AR->isAffine() ||
+      !SE.isLoopInvariant(Bound, L))
+    return 0;
+  auto *StepC = dyn_cast<SCEVConstant>(AR->getStepRecurrence(SE));
+  const SCEV *Start = AR->getStart();
+  if (Start->getType()->isPointerTy()) {
+    Start = SE.getLosslessPtrToIntExpr(Start);
+    Bound = SE.getLosslessPtrToIntExpr(Bound);
+  }
+  if (!StepC || isa<SCEVCouldNotCompute>(Start) ||
+      isa<SCEVCouldNotCompute>(Bound))
+    return 0;
+  APInt Step = StepC->getAPInt();
+  bool Down = Step.isNegative();
+  Step = Step.abs();
+
+  if (Pred == CmpInst::ICMP_NE) {
+    // The counter first meets the bound after Distance / Step iterations if
+    // this is a whole number. Otherwise it steps over the bound.
+    if (Step.isOne())
+      return UINT64_MAX;
+    const SCEV *Distance =
+        Down ? SE.getMinusSCEV(Start, Bound) : SE.getMinusSCEV(Bound, Start);
+    bool Meets;
+    if (Step.isPowerOf2())
+      Meets = SE.getMinTrailingZeros(Distance) >= Step.logBase2() ||
+              (SE.getMinTrailingZeros(Start) >= Step.logBase2() &&
+               isMultipleBelow(BoundValue, Step));
+    else
+      Meets = SE.getURemExpr(Distance, SE.getConstant(Step))->isZero();
+    return Meets ? UINT64_MAX : 0;
+  }
+  // The counter must move towards the bound.
+  if (Down ? !ICmpInst::isGT(Pred) && !ICmpInst::isGE(Pred)
+           : !ICmpInst::isLT(Pred) && !ICmpInst::isLE(Pred))
+    return 0;
+
+  // Map the condition to an upward count with Counter < Limit, unsigned.
+  auto RangeOf = [&](const SCEV *S) {
+    S = SE.applyLoopGuards(S, L);
+    ConstantRange R = CmpInst::isSigned(Pred)
+                          ? SE.getSignedRange(S).sub(ConstantRange(
+                                APInt::getSignedMinValue(Step.getBitWidth())))
+                          : SE.getUnsignedRange(S);
+    return Down ? R.binaryNot() : R;
+  };
+  APInt Limit = RangeOf(Bound).getUnsignedMax();
+  if (CmpInst::isNonStrictPredicate(Pred)) {
+    // Counter <= the largest value always holds.
+    if (Limit.isMaxValue())
+      return 0;
+    ++Limit;
+  }
+  // The counter cannot wrap around before it is at least Limit.
+  APInt LastSafe = APInt::getMaxValue(Step.getBitWidth()) - (Step - 1);
+  if (Limit.ule(LastSafe))
+    return UINT64_MAX;
+  // It can only do so if the bound exceeds LastSafe, so the computed count is
+  // at least the number of steps from Start to there. A Start close to the end
+  // makes this zero. The count is rounded up by adding Step - 1 to the
+  // distance, which must not overflow either.
+  ConstantRange Starts = RangeOf(Start);
+  if (Starts.getUnsignedMin().ult(Step - 1) ||
+      Starts.getUnsignedMax().ugt(LastSafe))
+    return 0;
+  return (LastSafe - Starts.getUnsignedMax()).udiv(Step).getLimitedValue();
+}
+
 // Find loop accesses whose complete address range is known before the loop, and
 // expand that range in the preheader. This runs before any check is inserted,
 // while the loop analyses are still valid.
@@ -1279,7 +1401,8 @@ bool FlexFatSanitizer::instrumentTemporal(const CheckedOperand &Access) {
 // once the preheader is reached. Its lowest and highest addresses are then real
 // accesses, and since a slot is contiguous, checking both is equivalent to
 // checking each access: the range check reports an error exactly when one of
-// the checks it replaces would have.
+// the checks it replaces would have. This needs an iteration count that is
+// exact, or one that is too small only when it already exceeds every slot.
 void FlexFatSanitizer::planLoopRanges(
     Function &F, FunctionAnalysisManager &FAM,
     ArrayRef<CheckedOperand> Operands,
@@ -1358,6 +1481,13 @@ void FlexFatSanitizer::planLoopRanges(
       continue;
     }
 
+    auto *Branch = dyn_cast<BranchInst>(L->getLoopLatch()->getTerminator());
+    uint64_t CountIfTooSmall =
+        Branch && Branch->isConditional()
+            ? getCountIfTooSmall(SE, L, Branch->getCondition(),
+                                 !L->contains(Branch->getSuccessor(0)))
+            : 0;
+
     SmallVector<LoopRange, 4> Groups;
     for (const CheckedOperand &Op : Accesses) {
       TypeSize Size = DL.getTypeStoreSize(Op.AccessTy);
@@ -1379,6 +1509,14 @@ void FlexFatSanitizer::planLoopRanges(
       if (!Linear || !Root || !SE.isAvailableAtLoopEntry(Start, L) ||
           !Expander.isSafeToExpandAt(Start, InsertBefore)) {
         ++NumLoopRejectAddress;
+        continue;
+      }
+      // An address that does not change needs no count. Any other access must
+      // leave the largest slot before the count can be wrong.
+      if (!Step.isZero() && CountIfTooSmall != UINT64_MAX &&
+          SaturatingMultiply(CountIfTooSmall, Step.abs().getZExtValue()) <
+              MaxSlotSize) {
+        ++NumLoopRejectInexact;
         continue;
       }
 
@@ -1413,19 +1551,32 @@ void FlexFatSanitizer::planLoopRanges(
 
     IRBuilder<> B(InsertBefore);
     B.SetNoSanitizeMetadata();
-    Value *Count = B.CreateZExt(
-        Expander.expandCodeFor(Backedges, Backedges->getType(), InsertBefore),
-        IntptrTy);
+    // The checks in the loop may not depend on the count, or not on all of it.
+    // The branch to the report must be defined all the same.
+    auto Freeze = [&](Value *V) {
+      return isGuaranteedNotToBeUndefOrPoison(V, nullptr, InsertBefore, &DT)
+                 ? V
+                 : B.CreateFreeze(V);
+    };
+    Value *Count =
+        B.CreateZExt(Freeze(Expander.expandCodeFor(
+                         Backedges, Backedges->getType(), InsertBefore)),
+                     IntptrTy);
     APInt MaxCount = SE.getUnsignedRangeMax(Backedges).zextOrTrunc(64);
     for (LoopRange &G : Groups) {
       auto Const = [&](int64_t V) {
         return ConstantInt::getSigned(IntptrTy, V);
       };
-      Value *Offset = Expander.expandCodeFor(SE.removePointerBase(G.Start),
-                                             IntptrTy, InsertBefore);
-      // Bytes from the first iteration's address to the last iteration's.
+      Value *Offset = Freeze(Expander.expandCodeFor(
+          SE.removePointerBase(G.Start), IntptrTy, InsertBefore));
+      // Bytes from the first iteration's address to the last iteration's. The
+      // addresses of a long walk must not wrap around.
       uint64_t Stride = G.Step.abs().getZExtValue();
-      Value *Travel = B.CreateMul(Count, Const(Stride), "flexfat.loop.travel");
+      Value *Steps = Count;
+      if (Stride && MaxCount.ugt(MaxWalk / Stride))
+        Steps = B.CreateBinaryIntrinsic(Intrinsic::umin, Count,
+                                        Const(MaxWalk / Stride));
+      Value *Travel = B.CreateMul(Steps, Const(Stride), "flexfat.loop.travel");
       if (G.Step.isNegative())
         Offset = B.CreateSub(Offset, Travel);
       Value *Low = B.CreateAdd(Offset, Const(G.Low), "flexfat.loop.low");
@@ -1433,15 +1584,6 @@ void FlexFatSanitizer::planLoopRanges(
                                 "flexfat.loop.last");
       Value *Length =
           B.CreateAdd(Travel, Const(G.End - G.Low), "flexfat.loop.length");
-      // A walk longer than the address space must fault. Do not let its length
-      // wrap around to a small value: -1 exceeds every slot, foreign included.
-      if (Stride) {
-        APInt Limit(64, UserAddressLimit / Stride);
-        if (MaxCount.ugt(Limit))
-          Length = B.CreateSelect(
-              B.CreateICmpUGT(Count, ConstantInt::get(IntptrTy, Limit)),
-              Const(-1), Length);
-      }
       Ranges.push_back({G.Root, Low, Length, Last, InsertBefore, G.Kind});
       Covered.insert_range(G.Members);
       ++NumLoopRangeChecks;

@@ -93,12 +93,12 @@ exit:
   ret void
 }
 
-; A 64-bit count times the stride can wrap, so an oversized count must select
-; a length that always fails.
+; A 64-bit count times the stride can wrap, so an oversized count is reduced to
+; one that still leaves every slot.
 define void @wide_count(ptr %p, i64 %n) {
 ; CHECK-LABEL: @wide_count(
-; CHECK: icmp ugt i64 {{.*}}, 35184372088832,
-; CHECK: select i1 {{.*}}, i64 -1, i64 %flexfat.loop.length
+; CHECK: [[COUNT:%[0-9]+]] = call i64 @llvm.umin.i64(i64 {{.*}}, i64 1099511627776)
+; CHECK: %flexfat.loop.travel = mul i64 [[COUNT]], 8
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK-NOT: __flexfat_report_oob
@@ -327,6 +327,118 @@ loop:
   store i8 %t, ptr %byte
   %next = add i64 %i, -1
   %more = icmp ne i64 %next, 0
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; A vectorized loop that leaves the last one to four iterations to a scalar
+; loop. Its counter meets the bound exactly.
+define void @scalar_remainder(ptr %p, i64 %n) {
+; CHECK-LABEL: @scalar_remainder(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: loop:
+; CHECK-NOT: __flexfat_report_oob
+; CHECK: ret void
+entry:
+  %rem = and i64 %n, 3
+  %none = icmp eq i64 %rem, 0
+  %left = select i1 %none, i64 4, i64 %rem
+  %end = sub i64 %n, %left
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i32 0, ptr %q
+  %next = add nuw i64 %i, 4
+  %more = icmp ne i64 %next, %end
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The same for one or two iterations.
+define void @scalar_remainder_2(ptr %p, i64 %n) {
+; CHECK-LABEL: @scalar_remainder_2(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: loop:
+; CHECK-NOT: __flexfat_report_oob
+; CHECK: ret void
+entry:
+  %neg = or i64 %n, -2
+  %end = add i64 %neg, %n
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i16 0, ptr %q
+  %next = add nuw i64 %i, 2
+  %more = icmp ne i64 %next, %end
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; Here the bound is no multiple of the step.
+define void @other_remainder(ptr %p, i64 %n) {
+; CHECK-LABEL: @other_remainder(
+; CHECK-NOT: flexfat.loop
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: ret void
+entry:
+  %rem = and i64 %n, 3
+  %none = icmp eq i64 %rem, 0
+  %left = select i1 %none, i64 4, i64 %rem
+  %end = sub i64 %n, %left
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i32 0, ptr %q
+  %next = add nuw i64 %i, 8
+  %more = icmp ne i64 %next, %end
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; A 32-bit counter that starts at one can only step over its bound after
+; leaving the largest slot. One that starts anywhere can do so at once.
+define void @step_over_far_end(ptr %p, i32 %n) {
+; CHECK-LABEL: @step_over_far_end(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: loop:
+; CHECK-NOT: __flexfat_report_oob
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i32 [ 1, %entry ], [ %next, %loop ]
+  %wide = sext i32 %i to i64
+  %q = getelementptr [64 x i32], ptr %p, i64 %wide
+  store i8 0, ptr %q
+  %next = add nsw i32 %i, 2
+  %more = icmp slt i32 %next, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+define void @step_over_near_end(ptr %p, i64 %s, i64 %n) {
+; CHECK-LABEL: @step_over_near_end(
+; CHECK-NOT: flexfat.loop
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ %s, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add nsw i64 %i, 2
+  %more = icmp slt i64 %next, %n
   br i1 %more, label %loop, label %exit
 exit:
   ret void
