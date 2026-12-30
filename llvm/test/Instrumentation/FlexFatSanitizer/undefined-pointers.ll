@@ -9,8 +9,8 @@ target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 
 define void @phi(ptr %slot, ptr %input, i1 %update, i32 %count) {
 ; CHECK-LABEL: @phi(
-; CHECK: phi i1 [ false, %entry ],
-; CHECK: phi ptr [ null, %entry ],
+; CHECK: phi i1 [ false, [[PREHEADER:%[^ ]+]] ],
+; CHECK: phi ptr [ null, [[PREHEADER]] ],
 ; CHECK: br i1 %flexfat.escape.defined, label {{.*}}, label {{.*}}
 ; CHECK: call void @__flexfat_report_oob
 ; CHECK: store ptr %p, ptr %slot

@@ -1,14 +1,14 @@
 // Range checks before a loop must report an error exactly when one of the
 // per-access checks they replace would have.
 //
-// RUN: %clangxx_flexfat -O1 %s -o %t.O1.off
-// RUN: %clangxx_flexfat -O1 -mllvm -flexfat-loop-range-checks %s -o %t.O1.on
-// RUN: %clangxx_flexfat -O3 -fno-vectorize %s -o %t.O3.off
-// RUN: %clangxx_flexfat -O3 -fno-vectorize -mllvm -flexfat-loop-range-checks %s -o %t.O3.on
-// RUN: %clangxx_flexfat -O3 %s -o %t.vec.off
-// RUN: %clangxx_flexfat -O3 -mllvm -flexfat-loop-range-checks %s -o %t.vec.on
-// RUN: %clangxx_flexfat -O3 -fsanitize-flexfat-check-whole-access %s -o %t.whole.off
-// RUN: %clangxx_flexfat -O3 -fsanitize-flexfat-check-whole-access -mllvm -flexfat-loop-range-checks %s -o %t.whole.on
+// RUN: %clangxx_flexfat -O1 -fno-sanitize-flexfat-loop-range-checks %s -o %t.O1.off
+// RUN: %clangxx_flexfat -O1 %s -o %t.O1.on
+// RUN: %clangxx_flexfat -O3 -fno-vectorize -fno-sanitize-flexfat-loop-range-checks %s -o %t.O3.off
+// RUN: %clangxx_flexfat -O3 -fno-vectorize %s -o %t.O3.on
+// RUN: %clangxx_flexfat -O3 -fno-sanitize-flexfat-loop-range-checks %s -o %t.vec.off
+// RUN: %clangxx_flexfat -O3 %s -o %t.vec.on
+// RUN: %clangxx_flexfat -O3 -fsanitize-flexfat-check-whole-access -fno-sanitize-flexfat-loop-range-checks %s -o %t.whole.off
+// RUN: %clangxx_flexfat -O3 -fsanitize-flexfat-check-whole-access %s -o %t.whole.on
 // RUN: %run %t.O1.off > %t.O1.expected
 // RUN: %run %t.O1.on > %t.O1.actual
 // RUN: diff %t.O1.expected %t.O1.actual

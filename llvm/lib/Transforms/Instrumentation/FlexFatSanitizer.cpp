@@ -34,7 +34,6 @@
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Type.h"
-#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/ModRef.h"
@@ -51,12 +50,6 @@
 using namespace llvm;
 
 #define DEBUG_TYPE "flexfat"
-
-static cl::opt<bool> ClLoopRangeChecks(
-    "flexfat-loop-range-checks",
-    cl::desc("Check the whole range of linear loop accesses once, before the "
-             "loop (spatial checks only)"),
-    cl::Hidden, cl::init(false));
 
 STATISTIC(NumLoopRangeChecks, "Number of range checks emitted before loops");
 STATISTIC(NumLoopAccessesCovered,
@@ -1521,7 +1514,7 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
   // A loop may free the object, so temporal modes keep every check in place.
   SmallVector<ExpandedLoopRange, 4> LoopRanges;
   SmallPtrSet<Instruction *, 16> Covered;
-  if (ClLoopRangeChecks && !Options.hasTBI() && !F.hasOptNone()) {
+  if (Options.LoopRangeChecks && !Options.hasTBI() && !F.hasOptNone()) {
     planLoopRanges(F, FAM, Operands, LoopRanges, Covered);
     erase_if(Operands, [&](const CheckedOperand &Op) {
       return Op.AccessTy && Covered.contains(Op.Inst);

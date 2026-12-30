@@ -25,6 +25,14 @@
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-check-whole-access %s 2>&1 | FileCheck %s --check-prefix=WHOLE
 // WHOLE: "-fsanitize-flexfat-check-whole-access"
 
+// Range checks before loops are on unless disabled. The last option wins.
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fno-sanitize-flexfat-loop-range-checks %s 2>&1 | FileCheck %s --check-prefix=NO-LOOP-RANGE
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-loop-range-checks -fno-sanitize-flexfat-loop-range-checks %s 2>&1 | FileCheck %s --check-prefix=NO-LOOP-RANGE
+// NO-LOOP-RANGE: "-fno-sanitize-flexfat-loop-range-checks"
+// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fno-sanitize-flexfat-loop-range-checks -fsanitize-flexfat-loop-range-checks %s 2>&1 | FileCheck %s --check-prefix=LOOP-RANGE
+// LOOP-RANGE-NOT: "-fno-sanitize-flexfat-loop-range-checks"
+// LOOP-RANGE: "-fsanitize-flexfat-loop-range-checks"
+
 // Disabling interior-free checks selects a runtime built without them.
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=off -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=NO-INTERIOR -DRT=flexfat
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -fno-sanitize-flexfat-check-interior-free %s 2>&1 | FileCheck %s --check-prefix=NO-INTERIOR -DRT=flexfat_tbi_last_byte
@@ -45,6 +53,7 @@
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-tbi=last-byte -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize-flexfat-check-whole-access -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
 // RUN: not %clang -target aarch64-linux-gnu -fno-sanitize-flexfat-check-interior-free -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
+// RUN: not %clang -target aarch64-linux-gnu -fno-sanitize-flexfat-loop-range-checks -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=DEPENDENCY
 // DEPENDENCY: only allowed with '-fsanitize=flexfat'
 
 // RUN: not %clang -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-recover=flexfat -fsyntax-only %s 2>&1 | FileCheck %s --check-prefix=RECOVER

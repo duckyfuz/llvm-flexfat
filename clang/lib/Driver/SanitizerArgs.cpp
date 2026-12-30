@@ -710,6 +710,8 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
              options::OPT_sanitize_flexfat_tbi_EQ,
              options::OPT_fsanitize_flexfat_check_whole_access,
              options::OPT_fno_sanitize_flexfat_check_whole_access,
+             options::OPT_fsanitize_flexfat_loop_range_checks,
+             options::OPT_fno_sanitize_flexfat_loop_range_checks,
              options::OPT_fsanitize_flexfat_check_interior_free,
              options::OPT_fno_sanitize_flexfat_check_interior_free)) {
       if (!(Kinds & SanitizerKind::FlexFat))
@@ -1355,6 +1357,10 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
   if (const Arg *A = Args.getLastArg(
           options::OPT_fsanitize_flexfat_check_whole_access,
           options::OPT_fno_sanitize_flexfat_check_whole_access))
+    A->render(Args, CmdArgs);
+  if (const Arg *A =
+          Args.getLastArg(options::OPT_fsanitize_flexfat_loop_range_checks,
+                          options::OPT_fno_sanitize_flexfat_loop_range_checks))
     A->render(Args, CmdArgs);
 
   // Translate available CoverageFeatures to corresponding clang-cc1 flags.

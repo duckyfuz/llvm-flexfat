@@ -1,8 +1,8 @@
-; RUN: opt -passes='flexfat,verify' -flexfat-loop-range-checks -S %s | FileCheck %s --check-prefixes=CHECK,POINT
-; RUN: opt -passes='flexfat<whole-access>,verify' -flexfat-loop-range-checks -S %s | FileCheck %s --check-prefixes=CHECK,WHOLE
-; RUN: opt -passes='flexfat,flexfat,verify' -flexfat-loop-range-checks -S %s | FileCheck %s --check-prefixes=CHECK,POINT
-; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefix=OFF
-; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -flexfat-loop-range-checks -S %s | FileCheck %s --check-prefix=OFF
+; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT
+; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,WHOLE
+; RUN: opt -passes='flexfat,flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT
+; RUN: opt -passes='flexfat<no-loop-range-checks>,verify' -S %s | FileCheck %s --check-prefix=OFF
+; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefix=OFF
 
 ; Accesses that step linearly through one object are checked once, before the
 ; loop. Everything else keeps its check next to the access.
