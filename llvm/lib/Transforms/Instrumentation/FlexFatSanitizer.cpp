@@ -441,9 +441,22 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
     IsOOB = IRB.CreateOr(TooWide, PastEnd);
   }
 
-  Instruction *OobTerm =
-      SplitBlockAndInsertIfThen(IsOOB, InsertBefore, /*Unreachable=*/true);
+  // Foreign memory has no bounds, but a range around the null pointer wraps and
+  // fails the check. Test for that only after a failure: the weights keep both
+  // conditions from being merged into the hot path.
+  Instruction *OobTerm = SplitBlockAndInsertIfThen(
+      IsOOB, InsertBefore, /*Unreachable=*/!LastPtrInt,
+      LastPtrInt ? MDBuilder(M.getContext()).createUnlikelyBranchWeights()
+                 : nullptr);
   markNoSanitize(OobTerm);
+  if (LastPtrInt) {
+    IRBuilder<> B(OobTerm);
+    B.SetNoSanitizeMetadata();
+    OobTerm = SplitBlockAndInsertIfThen(
+        B.CreateICmpNE(AllocSize, ConstantInt::getSigned(IntptrTy, -1)),
+        OobTerm, /*Unreachable=*/true);
+    markNoSanitize(OobTerm);
+  }
   IRBuilder<> OobIRB(OobTerm);
   OobIRB.SetNoSanitizeMetadata();
   Value *IsWriteVal = OobIRB.getInt32(Kind == CheckKind::Write);
