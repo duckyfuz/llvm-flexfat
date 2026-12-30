@@ -123,7 +123,7 @@ struct LoopRange {
   const SCEV *Start;
   APInt Step;
   int64_t Low = 0;  // Lowest access start.
-  int64_t High = 0; // Highest access start.
+  int64_t Last = 0; // Start of the access that ends last.
   int64_t End = 0;  // End of the highest checked byte.
   CheckKind Kind;
   SmallVector<Instruction *, 4> Members;
@@ -134,7 +134,7 @@ struct ExpandedLoopRange {
   Value *Root;
   Value *Offset; // Lowest access start, relative to Root.
   Value *Length; // Bytes from there to the end of the highest checked byte.
-  Value *Last;   // Highest access start, relative to Root.
+  Value *Last;   // Start of the access that ends last, relative to Root.
   Instruction *InsertBefore;
   CheckKind Kind;
 };
@@ -438,7 +438,8 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
   IRBuilder<> OobIRB(OobTerm);
   OobIRB.SetNoSanitizeMetadata();
   Value *IsWriteVal = OobIRB.getInt32(Kind == CheckKind::Write);
-  // A range can start in bounds. Report an access that is itself out of bounds.
+  // A range can start in bounds. The access that ends last is then out of
+  // bounds itself.
   if (LastPtrInt)
     PtrInt = OobIRB.CreateSelect(OobIRB.CreateICmpUGE(Diff, AccessBound),
                                  PtrInt, LastPtrInt);
@@ -1401,8 +1402,10 @@ void FlexFatSanitizer::planLoopRanges(
         Group = &Groups.back();
       }
       Group->Low = std::min(Group->Low, Delta);
-      Group->High = std::max(Group->High, Delta);
-      Group->End = std::max(Group->End, Delta + Checked);
+      if (Delta + Checked > Group->End) {
+        Group->Last = Delta;
+        Group->End = Delta + Checked;
+      }
       Group->Members.push_back(Op.Inst);
     }
     if (Groups.empty())
@@ -1426,7 +1429,7 @@ void FlexFatSanitizer::planLoopRanges(
       if (G.Step.isNegative())
         Offset = B.CreateSub(Offset, Travel);
       Value *Low = B.CreateAdd(Offset, Const(G.Low), "flexfat.loop.low");
-      Value *Last = B.CreateAdd(B.CreateAdd(Offset, Travel), Const(G.High),
+      Value *Last = B.CreateAdd(B.CreateAdd(Offset, Travel), Const(G.Last),
                                 "flexfat.loop.last");
       Value *Length =
           B.CreateAdd(Travel, Const(G.End - G.Low), "flexfat.loop.length");

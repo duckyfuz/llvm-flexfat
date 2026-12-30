@@ -279,3 +279,55 @@ loop:
 exit:
   ret void
 }
+
+; The store starts last, but the load ends last. A range that starts in bounds
+; and is too long must blame the access that ends last, in either direction.
+define void @mixed_widths(ptr %p, i32 %n) {
+; CHECK-LABEL: @mixed_widths(
+; POINT: %flexfat.loop.last = add i64 {{.*}}, 4,
+; WHOLE: %flexfat.loop.last = add i64 {{.*}}, 0,
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: loop:
+; CHECK-NOT: __flexfat_report_oob
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i64, ptr %p, i64 %i
+  %v = load i64, ptr %q
+  %byte = getelementptr i8, ptr %q, i64 4
+  %t = trunc i64 %v to i8
+  store i8 %t, ptr %byte
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+define void @mixed_widths_downward(ptr %p, i32 %n) {
+; CHECK-LABEL: @mixed_widths_downward(
+; POINT: %flexfat.loop.last = add i64 {{.*}}, 4,
+; WHOLE: %flexfat.loop.last = add i64 {{.*}}, 0,
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: loop:
+; CHECK-NOT: __flexfat_report_oob
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ %count, %entry ], [ %next, %loop ]
+  %q = getelementptr i64, ptr %p, i64 %i
+  %v = load i64, ptr %q
+  %byte = getelementptr i8, ptr %q, i64 4
+  %t = trunc i64 %v to i8
+  store i8 %t, ptr %byte
+  %next = add i64 %i, -1
+  %more = icmp ne i64 %next, 0
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
