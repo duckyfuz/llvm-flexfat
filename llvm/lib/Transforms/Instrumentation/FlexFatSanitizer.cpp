@@ -129,7 +129,8 @@ struct LoopRange {
   int64_t Low = 0;  // Lowest access start.
   int64_t Last = 0; // Start of the access that ends last.
   int64_t End = 0;  // End of the highest checked byte.
-  CheckKind Kind;
+  CheckedOperand LowAccess;  // The access at Low.
+  CheckedOperand LastAccess; // The access at Last.
   SmallVector<Instruction *, 4> Members;
 };
 
@@ -140,7 +141,8 @@ struct ExpandedLoopRange {
   Value *Length; // Bytes from there to the end of the highest checked byte.
   Value *Last;   // Start of the access that ends last, relative to Root.
   Instruction *InsertBefore;
-  CheckKind Kind;
+  CheckedOperand LowAccess;
+  CheckedOperand LastAccess;
 };
 
 // Immutable address geometry only. A generation observation must never be
@@ -310,7 +312,8 @@ private:
   void emitOobCheck(IRBuilder<> &IRB, Value *PtrInt, Value *Base,
                     Value *AllocSize, uint64_t FixedAccessSize,
                     Value *DynAccessSize, Instruction *InsertBefore,
-                    CheckKind Kind, Value *LastPtrInt = nullptr);
+                    CheckKind Kind, Value *LastPtrInt = nullptr,
+                    CheckKind LastKind = CheckKind::Read);
 
 #ifdef FLEXFAT_CUSTOM_CONFIG
   // Build the IR to compute (AllocSize, Base) using runtime table lookups when
@@ -414,7 +417,7 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
                                     uint64_t FixedAccessSize,
                                     Value *DynAccessSize,
                                     Instruction *InsertBefore, CheckKind Kind,
-                                    Value *LastPtrInt) {
+                                    Value *LastPtrInt, CheckKind LastKind) {
   // The allocator reserves a trailing byte in every mode. Keep it available
   // for legal one-past escapes, but exclude it from memory accesses.
   Value *AccessBound = !isEscapeCheck(Kind)
@@ -462,9 +465,13 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
   Value *IsWriteVal = OobIRB.getInt32(Kind == CheckKind::Write);
   // A range can start in bounds. The access that ends last is then out of
   // bounds itself.
-  if (LastPtrInt)
-    PtrInt = OobIRB.CreateSelect(OobIRB.CreateICmpUGE(Diff, AccessBound),
-                                 PtrInt, LastPtrInt);
+  if (LastPtrInt) {
+    Value *LowIsOOB = OobIRB.CreateICmpUGE(Diff, AccessBound);
+    PtrInt = OobIRB.CreateSelect(LowIsOOB, PtrInt, LastPtrInt);
+    if (LastKind != Kind)
+      IsWriteVal = OobIRB.CreateSelect(
+          LowIsOOB, IsWriteVal, OobIRB.getInt32(LastKind == CheckKind::Write));
+  }
   OobIRB.CreateCall(getReportOobFn(), {PtrInt, Base, AccessBound, IsWriteVal});
 }
 
@@ -1549,12 +1556,16 @@ void FlexFatSanitizer::planLoopRanges(
       }
       if (!Group) {
         Groups.push_back(
-            {Root->getValue(), Start, Step, 0, 0, Checked, Op.Kind, {}});
+            {Root->getValue(), Start, Step, 0, 0, Checked, Op, Op, {}});
         Group = &Groups.back();
       }
-      Group->Low = std::min(Group->Low, Delta);
+      if (Delta < Group->Low) {
+        Group->Low = Delta;
+        Group->LowAccess = Op;
+      }
       if (Delta + Checked > Group->End) {
         Group->Last = Delta;
+        Group->LastAccess = Op;
         Group->End = Delta + Checked;
       }
       Group->Members.push_back(Op.Inst);
@@ -1597,7 +1608,8 @@ void FlexFatSanitizer::planLoopRanges(
                                 "flexfat.loop.last");
       Value *Length =
           B.CreateAdd(Travel, Const(G.End - G.Low), "flexfat.loop.length");
-      Ranges.push_back({G.Root, Low, Length, Last, InsertBefore, G.Kind});
+      Ranges.push_back(
+          {G.Root, Low, Length, Last, InsertBefore, G.LowAccess, G.LastAccess});
       Covered.insert_range(G.Members);
       ++NumLoopRangeChecks;
       NumLoopAccessesCovered += G.Members.size();
@@ -1619,8 +1631,8 @@ void FlexFatSanitizer::emitLoopRangeCheck(const ExpandedLoopRange &Range) {
   Value *BaseInt = rawPointer(B, RootBounds.CompanionBase);
   Value *Size = getBaseSize(B, RootBounds.CompanionBase, BaseInt);
   emitOobCheck(B, B.CreateAdd(RootInt, Range.Offset), BaseInt, Size, 0,
-               Range.Length, Range.InsertBefore, Range.Kind,
-               B.CreateAdd(RootInt, Range.Last));
+               Range.Length, Range.InsertBefore, Range.LowAccess.Kind,
+               B.CreateAdd(RootInt, Range.Last), Range.LastAccess.Kind);
 }
 
 bool FlexFatSanitizer::instrumentFunction(Function &F,
