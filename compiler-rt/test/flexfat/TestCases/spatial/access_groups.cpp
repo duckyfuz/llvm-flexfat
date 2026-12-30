@@ -179,11 +179,30 @@ GROUP stack(char *, char *, long offset) {
   return local[0] + local[7];
 }
 
+// The address of an annotated field is the result of a call, so its slot is
+// recovered from that address. The other fields keep the slot of the base.
+struct __attribute__((packed)) Fields {
+  int low;
+  int annotated __attribute__((annotate("")));
+  int high;
+};
+GROUP annotated_first(char *base, char *, long offset) {
+  Fields *p = (Fields *)(base + offset);
+  long sum = p->annotated;
+  return sum + 3 * p->low + 5 * p->high;
+}
+GROUP annotated_second(char *base, char *, long offset) {
+  Fields *p = (Fields *)(base + offset);
+  long sum = p->low;
+  return sum + 3 * p->annotated + 5 * p->high;
+}
+
 // Bytes [start, start + width) relative to base + offset or other + offset.
 struct Access {
   long start;
   long width = 1;
   bool other = false;
+  bool annotated = false;
 };
 
 static std::vector<Access> bytes(long count, bool other = false) {
@@ -222,6 +241,9 @@ struct {
     {"wrapping_index", wrapping_index, {{0}, {-0xffffffffL}}},
     {"far_apart", far_apart, {{0}, {1L << 40}}},
     {"stack", stack, {}},
+    {"annotated_first", annotated_first, {{4, 4, false, true}, {0, 4}, {8, 4}}},
+    {"annotated_second", annotated_second,
+     {{0, 4}, {4, 4, false, true}, {8, 4}}},
 };
 
 #ifdef WHOLE
@@ -291,6 +313,10 @@ int main() {
           long start =
               (long)untag(access.other ? other : base) + offset + access.start;
           long first = access.other ? otherSlot : slot;
+          for (; access.annotated && start > first + bound; first += bound + 1)
+            ;
+          for (; access.annotated && start < first; first -= bound + 1)
+            ;
           bool bad = start < first ||
                      start + (whole ? access.width : 1) > first + bound;
           expected |= bad;
@@ -325,3 +351,7 @@ int main() {
 // CHECK: wrapping_index start+0 error
 // CHECK: far_apart start+0 error
 // CHECK: stack end+4 ok
+// CHECK: annotated_first start-1 error
+// CHECK: annotated_first start+0 ok
+// CHECK: annotated_first end-15 ok
+// CHECK: annotated_first end-7 error

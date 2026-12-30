@@ -303,8 +303,8 @@ private:
   SmallVector<AccessGroup, 0>
   planAccessGroups(Function &F, FunctionAnalysisManager &FAM,
                    ArrayRef<CheckedOperand> Operands);
-  bool emitAccessGroupCheck(AccessGroup &Group,
-                            SmallPtrSetImpl<Instruction *> &Covered);
+  bool emitAccessGroupChecks(const AccessGroup &Group,
+                             SmallPtrSetImpl<Instruction *> &Covered);
   void emitRangeCheck(const RangeCheck &Range);
   /// The width to check, or zero to check only the start address.
   uint64_t getCheckedSize(TypeSize AccessSize) const {
@@ -1718,36 +1718,45 @@ FlexFatSanitizer::planAccessGroups(Function &F, FunctionAnalysisManager &FAM,
   return Groups;
 }
 
-// Emit one check before the first member of Group and add the members to
-// Covered. Members that need no check take no part, and a lone one keeps its
-// own.
-bool FlexFatSanitizer::emitAccessGroupCheck(
-    AccessGroup &Group, SmallPtrSetImpl<Instruction *> &Covered) {
-  auto &Members = Group.Members;
-  auto Size = [&](const AccessGroup::Member &M) {
-    return DL.getTypeStoreSize(M.Access.AccessTy);
-  };
-  if (Members.size() > 1)
-    erase_if(Members, [&](const AccessGroup::Member &M) {
-      return isStaticallyInBounds(getBounds(M.Access.Pointer),
-                                  getCheckedSize(Size(M)), M.Access.Kind);
-    });
-  if (Members.size() < 2)
+// Emit one check before the first of the members that share a companion base,
+// and add those members to Covered. Members that need no check take no part,
+// and a lone one keeps its own.
+//
+// Scalar evolution looks through calls that return an argument, for example,
+// but the slot of such a result is recovered from the result itself. Members at
+// constant distances can therefore have different bases.
+bool FlexFatSanitizer::emitAccessGroupChecks(
+    const AccessGroup &Group, SmallPtrSetImpl<Instruction *> &Covered) {
+  if (Group.Members.size() < 2)
     return false;
-
-  AccessRange Bytes;
-  const AccessGroup::Member &First = Members.front();
-  for (const AccessGroup::Member &M : Members) {
-    Bytes.add(M.Access, M.Offset - First.Offset, getCheckedBytes(Size(M)));
-    Covered.insert(M.Access.Inst);
+  MapVector<Value *, SmallVector<AccessGroup::Member, 4>> MembersByBase;
+  for (const AccessGroup::Member &M : Group.Members) {
+    TypeSize Size = DL.getTypeStoreSize(M.Access.AccessTy);
+    BoundsRecord PtrBounds = getBounds(M.Access.Pointer);
+    if (!isStaticallyInBounds(PtrBounds, getCheckedSize(Size), M.Access.Kind))
+      MembersByBase[PtrBounds.CompanionBase].push_back(M);
   }
+
+  bool Modified = false;
   auto Const = [&](int64_t V) { return ConstantInt::getSigned(IntptrTy, V); };
-  emitRangeCheck({First.Access.Pointer, Const(Bytes.Low),
-                  Const(Bytes.End - Bytes.Low), Const(Bytes.Last),
-                  First.Access.Inst, Bytes.LowAccess, Bytes.LastAccess});
-  ++NumGroupChecks;
-  NumGroupAccessesCovered += Members.size();
-  return true;
+  for (const auto &[Base, Members] : MembersByBase) {
+    if (Members.size() < 2)
+      continue;
+    AccessRange Bytes;
+    const AccessGroup::Member &First = Members.front();
+    for (const AccessGroup::Member &M : Members) {
+      TypeSize Size = DL.getTypeStoreSize(M.Access.AccessTy);
+      Bytes.add(M.Access, M.Offset - First.Offset, getCheckedBytes(Size));
+      Covered.insert(M.Access.Inst);
+    }
+    emitRangeCheck({First.Access.Pointer, Const(Bytes.Low),
+                    Const(Bytes.End - Bytes.Low), Const(Bytes.Last),
+                    First.Access.Inst, Bytes.LowAccess, Bytes.LastAccess});
+    ++NumGroupChecks;
+    NumGroupAccessesCovered += Members.size();
+    Modified = true;
+  }
+  return Modified;
 }
 
 void FlexFatSanitizer::emitRangeCheck(const RangeCheck &Range) {
@@ -1839,8 +1848,8 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
       (void)getBounds(Ptr);
   }
 
-  for (AccessGroup &Group : Groups)
-    Modified |= emitAccessGroupCheck(Group, Covered);
+  for (const AccessGroup &Group : Groups)
+    Modified |= emitAccessGroupChecks(Group, Covered);
   RemoveCovered();
   for (Instruction *I : Covered)
     markInstrumented(I);

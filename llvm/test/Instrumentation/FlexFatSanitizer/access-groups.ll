@@ -23,6 +23,7 @@ declare void @harmless() nounwind willreturn
 declare void @may_not_return() nounwind
 declare void @may_unwind() willreturn
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+declare ptr @same(ptr returned) nounwind willreturn memory(none)
 
 ;; Groups.
 
@@ -673,3 +674,44 @@ define void @partly_known_size() {
 }
 
 !0 = !{}
+
+; The slot of %r is recovered from %r itself, although %r equals %q. The other
+; two accesses have the slot of %p and cannot join the first.
+define i8 @returned_argument(ptr %p, i64 %i) {
+; CHECK-LABEL: define i8 @returned_argument(
+; CHECK: %r = call ptr @same(
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: load i8, ptr %r
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: load i8, ptr %q1
+; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: load i8, ptr %q2
+; CHECK: ret i8
+  %q = getelementptr i8, ptr %p, i64 %i
+  %r = call ptr @same(ptr %q)
+  %a = load i8, ptr %r
+  %q1 = getelementptr i8, ptr %q, i64 1
+  %b = load i8, ptr %q1
+  %q2 = getelementptr i8, ptr %q, i64 2
+  %c = load i8, ptr %q2
+  %ab = add i8 %a, %b
+  %abc = add i8 %ab, %c
+  ret i8 %abc
+}
+
+; One access of each base: both keep their own check.
+define i8 @returned_argument_last(ptr %p, i64 %i) {
+; CHECK-LABEL: define i8 @returned_argument_last(
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: load i8, ptr %q1
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: load i8, ptr %r
+; CHECK: ret i8
+  %q = getelementptr i8, ptr %p, i64 %i
+  %r = call ptr @same(ptr %q)
+  %q1 = getelementptr i8, ptr %q, i64 1
+  %b = load i8, ptr %q1
+  %a = load i8, ptr %r
+  %ab = add i8 %a, %b
+  ret i8 %ab
+}
