@@ -237,13 +237,14 @@ static bool isDefinitelyNonFlexFat(Value *Ptr) {
   });
 }
 
-/// Whether Ptr is derived from a call that returns one of its arguments. Scalar
-/// evolution looks through such a call, but the slot is recovered from its
-/// result.
+/// Whether Ptr is derived from a call that returns one of its arguments, or
+/// from an annotation. Scalar evolution looks through such a call, but the slot
+/// is recovered from its result.
 static bool isDerivedFromReturnedArgument(Value *Ptr) {
   return anyPointerSource(Ptr, [](Value *V) {
     auto *CB = dyn_cast<CallBase>(V);
-    return CB && CB->getReturnedArgOperand();
+    return CB && (CB->getReturnedArgOperand() ||
+                  CB->getIntrinsicID() == Intrinsic::ptr_annotation);
   });
 }
 
@@ -1647,7 +1648,8 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
       bool Linear = SE.getTypeSizeInBits(Start->getType()) == 64 &&
                     Op.Pointer->getType()->getPointerAddressSpace() == 0 &&
                     !Size.isScalable() &&
-                    Size.getFixedValue() <= MaxRangeConstant;
+                    Size.getFixedValue() <= MaxRangeConstant &&
+                    !(Options.hasTBI() && Size.isZero()); // Has no tag check.
       if (auto *AR = dyn_cast<SCEVAddRecExpr>(Start);
           Linear && AR && AR->getLoop() == L) {
         auto *StepC = dyn_cast<SCEVConstant>(AR->getStepRecurrence(SE));
@@ -1792,6 +1794,7 @@ FlexFatSanitizer::planAccessGroups(Function &F, FunctionAnalysisManager &FAM,
     TypeSize Size = DL.getTypeStoreSize(Op.AccessTy);
     if (Size.isScalable() || Size.getFixedValue() > MaxRangeConstant ||
         Op.Pointer->getType()->getPointerAddressSpace() != 0 ||
+        (Options.hasTBI() && Size.isZero()) || // Has no tag check.
         isDefinitelyNonFlexFat(Op.Pointer))
       continue;
     const SCEV *Start = SE.getSCEV(Op.Pointer);

@@ -292,6 +292,69 @@ exit:
   ret void
 }
 
+; Scalar evolution looks through an annotation in the same way.
+define void @annotated_pointer(ptr %p, i32 %n) {
+; CHECK-LABEL: define void @annotated_pointer(
+; CHECK: {{^}}loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: {{^}}exit:
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  %r = call ptr @llvm.ptr.annotation.p0.p0(ptr %q, ptr @from, ptr @from, i32 1, ptr null)
+  %v = load i8, ptr %r
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; An access of no bytes has no tag check, and is never the one to report.
+define void @group_zero_size(ptr %p, i64 %i) {
+; CHECK-LABEL: define void @group_zero_size(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store {} zeroinitializer, ptr %q,
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: load i8, ptr %q1,
+; OFF: call void @__flexfat_report_oob(
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: ret void
+  %q = getelementptr i8, ptr %p, i64 %i
+  %q1 = getelementptr i8, ptr %q, i64 1
+  %q2 = getelementptr i8, ptr %q, i64 2
+  store {} zeroinitializer, ptr %q
+  %v1 = load i8, ptr %q1
+  %v2 = load i8, ptr %q2
+  ret void
+}
+
+define void @loop_zero_size(ptr %p, i32 %n) {
+; CHECK-LABEL: define void @loop_zero_size(
+; CHECK: {{^}}loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store {} zeroinitializer,
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store {} zeroinitializer, ptr %q
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
 ; None of these can free the object or synchronize with a thread that does.
 
 define void @loop_debug_value(ptr %p, i32 %n) !dbg !4 {
@@ -693,6 +756,7 @@ declare ptr @same(ptr returned) nofree nosync nounwind willreturn memory(none)
 declare void @harmless() nofree nosync nounwind willreturn
 declare i32 @only_reads() nofree nosync nounwind willreturn memory(read)
 declare void @llvm.assume(i1)
+declare ptr @llvm.ptr.annotation.p0.p0(ptr, ptr, ptr, i32, ptr)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
