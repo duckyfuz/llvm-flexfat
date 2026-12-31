@@ -1,11 +1,15 @@
-; RUN: opt -passes='flexfat<tbi=last-byte>,function(early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg),verify' -S %s | FileCheck %s
-; RUN: opt -passes='flexfat<tbi=last-byte>,default<O2>,flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s
-; RUN: opt -passes='flexfat<tbi=prior-byte>,function(early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg),verify' -S %s | FileCheck %s
-; RUN: opt -passes='flexfat<tbi=prior-byte>,default<O2>,flexfat<tbi=prior-byte>,verify' -S %s | FileCheck %s
-; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=shadow>,function(early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg),verify' -S %s | FileCheck %s %}
-; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=shadow>,default<O2>,flexfat<tbi=shadow>,verify' -S %s | FileCheck %s %}
-; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=packed-shadow>,function(early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg),verify' -S %s | FileCheck %s %}
-; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=packed-shadow>,default<O2>,flexfat<tbi=packed-shadow>,verify' -S %s | FileCheck %s %}
+; RUN: opt -passes='flexfat<tbi=last-byte;no-loop-range-checks>,function(early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg),verify' -S %s | FileCheck %s
+; RUN: opt -passes='flexfat<tbi=last-byte;no-loop-range-checks>,default<O2>,flexfat<tbi=last-byte;no-loop-range-checks>,verify' -S %s | FileCheck %s
+; RUN: opt -passes='flexfat<tbi=prior-byte;no-loop-range-checks>,function(early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg),verify' -S %s | FileCheck %s
+; RUN: opt -passes='flexfat<tbi=prior-byte;no-loop-range-checks>,default<O2>,flexfat<tbi=prior-byte;no-loop-range-checks>,verify' -S %s | FileCheck %s
+; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=shadow;no-loop-range-checks>,function(early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg),verify' -S %s | FileCheck %s %}
+; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=shadow;no-loop-range-checks>,default<O2>,flexfat<tbi=shadow;no-loop-range-checks>,verify' -S %s | FileCheck %s %}
+; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=packed-shadow;no-loop-range-checks>,function(early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg),verify' -S %s | FileCheck %s %}
+; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=packed-shadow;no-loop-range-checks>,default<O2>,flexfat<tbi=packed-shadow;no-loop-range-checks>,verify' -S %s | FileCheck %s %}
+
+; Later passes may merge the tag checks of single accesses, but only if nothing in
+; between can change the generation. A store can, because some generations are in
+; the slot. Range checks are off because they merge tag checks themselves.
 
 target triple = "aarch64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
