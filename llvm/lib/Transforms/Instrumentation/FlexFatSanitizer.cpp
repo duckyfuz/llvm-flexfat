@@ -155,7 +155,7 @@ struct LoopRange {
   const SCEV *Start;
   APInt Step;
   AccessRange Bytes;
-  SmallVector<Instruction *, 4> Members;
+  SmallVector<CheckedOperand, 4> Members;
 };
 
 /// Accesses of one basic block that all execute once the first one is reached,
@@ -178,6 +178,7 @@ struct RangeCheck {
   Instruction *InsertBefore;
   CheckedOperand LowAccess;
   CheckedOperand LastAccess;
+  SmallVector<CheckedOperand, 4> Members;
 };
 
 // Immutable address geometry only. A generation observation must never be
@@ -1628,7 +1629,7 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
         Group = &Groups.back();
       }
       Group->Bytes.add(Op, Delta, getCheckedBytes(Size));
-      Group->Members.push_back(Op.Inst);
+      Group->Members.push_back(Op);
     }
     if (Groups.empty())
       continue;
@@ -1669,8 +1670,9 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
       Value *Length = B.CreateAdd(Travel, Const(G.Bytes.End - G.Bytes.Low),
                                   "flexfat.loop.length");
       Ranges.push_back({G.Root, Low, Length, Last, InsertBefore,
-                        G.Bytes.LowAccess, G.Bytes.LastAccess});
-      Covered.insert_range(G.Members);
+                        G.Bytes.LowAccess, G.Bytes.LastAccess, G.Members});
+      for (const CheckedOperand &Op : G.Members)
+        Covered.insert(Op.Inst);
       ++NumLoopRangeChecks;
       NumLoopAccessesCovered += G.Members.size();
     }
@@ -1762,15 +1764,18 @@ bool FlexFatSanitizer::emitAccessGroupChecks(
     if (Members.size() < 2)
       continue;
     AccessRange Bytes;
+    SmallVector<CheckedOperand, 4> Accesses;
     const AccessGroup::Member &First = Members.front();
     for (const AccessGroup::Member &M : Members) {
       TypeSize Size = DL.getTypeStoreSize(M.Access.AccessTy);
       Bytes.add(M.Access, M.Offset - First.Offset, getCheckedBytes(Size));
+      Accesses.push_back(M.Access);
       Covered.insert(M.Access.Inst);
     }
     emitRangeCheck({First.Access.Pointer, Const(Bytes.Low),
                     Const(Bytes.End - Bytes.Low), Const(Bytes.Last),
-                    First.Access.Inst, Bytes.LowAccess, Bytes.LastAccess});
+                    First.Access.Inst, Bytes.LowAccess, Bytes.LastAccess,
+                    Accesses});
     ++NumGroupChecks;
     NumGroupAccessesCovered += Members.size();
     Modified = true;
@@ -1792,6 +1797,16 @@ void FlexFatSanitizer::emitRangeCheck(const RangeCheck &Range) {
   emitOobCheck(B, B.CreateAdd(RootInt, Range.Offset), BaseInt, Size, 0,
                Range.Length, Range.InsertBefore, Range.LowAccess.Kind, &Range,
                B.CreateAdd(RootInt, Range.Last));
+  if (!Options.hasTBI())
+    return;
+
+  // The members are in the slot of the root now, whatever happens to the object
+  // later, so their tag checks can use its geometry.
+  Value *Origin = RecoveredBaseOrigins.lookup(RootBounds.CompanionBase);
+  GeometryRecord G =
+      getTemporalGeometry(Origin ? Origin : RootBounds.CompanionBase);
+  for (const CheckedOperand &Op : Range.Members)
+    SpatialGeometry[{Op.Inst, Op.Pointer}] = G;
 }
 
 bool FlexFatSanitizer::instrumentFunction(Function &F,
@@ -1840,8 +1855,8 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
     return shouldSkipInstruction(Op.Inst);
   });
 
-  // The object may be freed between two accesses, so temporal modes keep every
-  // check in place.
+  // A slot only depends on the address, so one check is enough for the bounds
+  // even if the object is freed between two accesses.
   SmallVector<RangeCheck, 4> LoopRanges;
   SmallVector<AccessGroup, 0> Groups;
   SmallPtrSet<Instruction *, 16> Covered;
@@ -1850,7 +1865,7 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
       return Op.AccessTy && Covered.contains(Op.Inst);
     });
   };
-  if (Options.LoopRangeChecks && !Options.hasTBI() && !F.hasOptNone()) {
+  if (Options.LoopRangeChecks && !F.hasOptNone()) {
     planLoopRanges(F, FAM, Operands, LoopRanges, Covered);
     RemoveCovered();
     Groups = planAccessGroups(F, FAM, Operands);
@@ -1882,8 +1897,8 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
             getTemporalGeometry(Root ? Root : B.CompanionBase);
       }
     }
-  // Without a retained spatial check, derive temporal metadata from the actual
-  // access pointer.
+  // Without a spatial check, derive temporal metadata from the actual access
+  // pointer.
   for (const CheckedOperand &A : TemporalAccesses)
     if (!SpatialGeometry.count({A.Inst, A.Pointer}))
       (void)getTemporalGeometry(A.Pointer);
