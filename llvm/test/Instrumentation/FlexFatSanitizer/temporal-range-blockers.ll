@@ -827,3 +827,20 @@ define void @group_one_blocked(ptr %p, ptr %o, i64 %i) {
   store i16 1, ptr %r2
   ret void
 }
+
+; The first access itself is the one that synchronizes.
+define void @group_acquire_member(ptr %p, i64 %i) {
+; CHECK-LABEL: define void @group_acquire_member(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: load atomic i8, ptr %q acquire,
+; OFF: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: store i8 1, ptr %q1,
+; CHECK: ret void
+  %q = getelementptr i8, ptr %p, i64 %i
+  %q1 = getelementptr i8, ptr %q, i64 1
+  %v = load atomic i8, ptr %q acquire, align 1
+  store i8 1, ptr %q1
+  ret void
+}

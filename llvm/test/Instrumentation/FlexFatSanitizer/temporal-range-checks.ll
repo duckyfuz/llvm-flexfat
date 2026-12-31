@@ -30,6 +30,8 @@ target triple = "aarch64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 
 @flag = global i32 0
+@from = global [8 x i8] zeroinitializer
+@to = global [8 x i8] zeroinitializer
 
 ; One bounds check and one tag check before the loop, which blames the first
 ; access.
@@ -649,11 +651,51 @@ define void @group_harmless(ptr %p, i64 %i) {
   ret void
 }
 
+; The memory intrinsics are not marked nosync, but do not synchronize.
+define void @group_memory_intrinsics(ptr %p, i64 %i) {
+; CHECK-LABEL: define void @group_memory_intrinsics(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: load i8, ptr %q,
+; OFF: call void @__flexfat_report_oob(
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: store i8 1, ptr %q1,
+; CHECK: ret void
+  %q = getelementptr i8, ptr %p, i64 %i
+  %q1 = getelementptr i8, ptr %q, i64 1
+  %v = load i8, ptr %q
+  call void @llvm.memcpy.p0.p0.i64(ptr @to, ptr @from, i64 8, i1 false)
+  call void @llvm.memmove.p0.p0.i64(ptr @to, ptr @from, i64 8, i1 false)
+  call void @llvm.memset.p0.i64(ptr @to, i8 0, i64 8, i1 false)
+  store i8 1, ptr %q1
+  ret void
+}
+
+; The last access synchronizes, but no access follows it.
+define void @group_release_last(ptr %p, i64 %i) {
+; CHECK-LABEL: define void @group_release_last(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: load i8, ptr %q,
+; OFF: call void @__flexfat_report_oob(
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: store atomic i8 1, ptr %q1 release,
+; CHECK: ret void
+  %q = getelementptr i8, ptr %p, i64 %i
+  %q1 = getelementptr i8, ptr %q, i64 1
+  %v = load i8, ptr %q
+  store atomic i8 1, ptr %q1 release, align 1
+  ret void
+}
+
 declare void @unknown() nounwind willreturn
 declare ptr @same(ptr returned) nofree nosync nounwind willreturn memory(none)
 declare void @harmless() nofree nosync nounwind willreturn
 declare i32 @only_reads() nofree nosync nounwind willreturn memory(read)
 declare void @llvm.assume(i1)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 declare void @llvm.lifetime.start.p0(ptr)
 declare void @llvm.lifetime.end.p0(ptr)
 
