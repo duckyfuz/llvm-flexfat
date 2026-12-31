@@ -1366,8 +1366,8 @@ void FlexFatSanitizer::collectOperands(
 }
 
 // Emit an ordinary generation observation for an access, like HWASan. Range
-// checks have already dealt with those that share one. Later optimization may reuse observations when no intervening
-// operation can invalidate them.
+// checks have already dealt with those that share one. Later optimization may
+// reuse observations when no intervening operation can invalidate them.
 bool FlexFatSanitizer::instrumentTemporal(const CheckedOperand &Access) {
   Instruction *I = Access.Inst;
   IRBuilder<> B(I);
