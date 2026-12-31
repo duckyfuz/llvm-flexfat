@@ -225,6 +225,15 @@ static bool isDefinitelyNonFlexFat(Value *Ptr) {
   });
 }
 
+/// Whether Ptr is derived from a call that returns one of its arguments. Scalar
+/// evolution looks through such a call, but the slot is recovered from its result.
+static bool isDerivedFromReturnedArgument(Value *Ptr) {
+  return anyPointerSource(Ptr, [](Value *V) {
+    auto *CB = dyn_cast<CallBase>(V);
+    return CB && CB->getReturnedArgOperand();
+  });
+}
+
 enum class AllocationKind { None, Direct, Interior };
 
 /// Classify Ptr as an allocation result. Aligned allocations may return an
@@ -1598,6 +1607,10 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
         Start = AR->getStart();
       }
       auto *Root = dyn_cast<SCEVUnknown>(SE.getPointerBase(Start));
+      // The root may be foreign memory, which passes every check, while the slot of
+      // the access itself has been freed.
+      if (Options.hasTBI() && isDerivedFromReturnedArgument(Op.Pointer))
+        Linear = false;
       if (!Linear || !Root || !SE.isAvailableAtLoopEntry(Start, L) ||
           !Expander.isSafeToExpandAt(Start, InsertBefore)) {
         ++NumLoopRejectAddress;

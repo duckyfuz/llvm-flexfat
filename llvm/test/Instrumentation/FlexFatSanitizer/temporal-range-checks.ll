@@ -265,6 +265,31 @@ exit:
   ret void
 }
 
+; Scalar evolution looks through the call, but the slot of %r is recovered from
+; %r itself. An error could be missed if it was checked with the slot of %p, which
+; may not be managed.
+define void @returned_argument(ptr %p, i32 %n) {
+; CHECK-LABEL: define void @returned_argument(
+; CHECK: {{^}}loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: {{^}}exit:
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  %r = call ptr @same(ptr %q)
+  %v = load i8, ptr %r
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
 ; None of these can free the object or synchronize with a thread that does.
 
 define void @loop_debug_value(ptr %p, i32 %n) !dbg !4 {
@@ -625,6 +650,7 @@ define void @group_harmless(ptr %p, i64 %i) {
 }
 
 declare void @unknown() nounwind willreturn
+declare ptr @same(ptr returned) nofree nosync nounwind willreturn memory(none)
 declare void @harmless() nofree nosync nounwind willreturn
 declare i32 @only_reads() nofree nosync nounwind willreturn memory(read)
 declare void @llvm.assume(i1)
