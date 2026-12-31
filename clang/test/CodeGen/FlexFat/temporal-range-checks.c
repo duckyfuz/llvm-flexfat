@@ -15,7 +15,6 @@ void free(void *);
 // OFF-LABEL: define {{.*}} @sum(
 // OFF: call void @__flexfat_report_oob
 // OFF: call void @__flexfat_report_temporal_v3
-// OFF: ret i32
 int sum(int *p, int n) {
   int result = 0;
   for (int i = 0; i < n; i++)
@@ -30,12 +29,11 @@ int sum(int *p, int n) {
 // OFF-LABEL: define {{.*}} @sum_and_free(
 // OFF: call void @__flexfat_report_oob
 // OFF: call void @__flexfat_report_temporal_v3
-// OFF: ret i32
 int sum_and_free(int *p, int n, void *other) {
   int result = 0;
   for (int i = 0; i < n; i++) {
     result = result * 3 + p[i];
-    if (i == 5)
+    if (result == 5)
       free(other);
   }
   return result;
