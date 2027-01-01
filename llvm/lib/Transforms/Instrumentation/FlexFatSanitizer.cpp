@@ -250,13 +250,18 @@ static bool isDerivedFromReturnedArgument(Value *Ptr) {
 
 /// Whether I may free an object, or synchronize with a thread that does. The
 /// tag of an object cannot change without such an instruction.
-static bool mayEndLifetime(const Instruction &I) {
+static bool mayEndLifetime(const Instruction &I, const TargetLibraryInfo &TLI) {
   if (auto *CB = dyn_cast<CallBase>(&I)) {
     if (!isa<CallInst>(CB) || CB->isInlineAsm())
       return true;
-    return !isa<AnyMemIntrinsic>(CB) && !CB->onlyReadsMemory() &&
-           !(CB->hasFnAttr(Attribute::NoFree) &&
-             CB->hasFnAttr(Attribute::NoSync));
+    if (isa<AnyMemIntrinsic>(CB) || CB->doesNotAccessMemory())
+      return false;
+    if (CB->hasFnAttr(Attribute::NoSync))
+      return !CB->onlyReadsMemory() && !CB->hasFnAttr(Attribute::NoFree);
+    // A function that only reads can still wait for another thread. Library
+    // functions do not, but are not marked nosync.
+    LibFunc LF;
+    return !CB->onlyReadsMemory() || !TLI.getLibFunc(*CB, LF);
   }
   if (auto *LI = dyn_cast<LoadInst>(&I))
     return isStrongerThanMonotonic(LI->getOrdering());
@@ -1636,8 +1641,10 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
 
     // An access is followed by the whole loop before its next iteration.
     bool CheckTagOnce =
-        Options.hasTBI() && none_of(L->blocks(), [](const BasicBlock *BB) {
-          return any_of(*BB, mayEndLifetime);
+        Options.hasTBI() && none_of(L->blocks(), [&](const BasicBlock *BB) {
+          return any_of(*BB, [&](const Instruction &I) {
+            return mayEndLifetime(I, TLI);
+          });
         });
 
     SmallVector<LoopRange, 4> Groups;
@@ -1786,9 +1793,9 @@ FlexFatSanitizer::planAccessGroups(Function &F, FunctionAnalysisManager &FAM,
             Previous->getIterator(), Op.Inst->getIterator(), UINT_MAX))
       Open.clear();
     else
-      Blockers +=
-          count_if(make_range(Previous->getIterator(), Op.Inst->getIterator()),
-                   mayEndLifetime);
+      Blockers += count_if(
+          make_range(Previous->getIterator(), Op.Inst->getIterator()),
+          [&](const Instruction &I) { return mayEndLifetime(I, TLI); });
     Previous = Op.Inst;
 
     TypeSize Size = DL.getTypeStoreSize(Op.AccessTy);
