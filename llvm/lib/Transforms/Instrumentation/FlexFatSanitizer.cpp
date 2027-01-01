@@ -348,6 +348,9 @@ private:
   void markNoSanitize(Instruction *I);
   Instruction *splitIf(Value *Cond, Instruction *Before, bool Unreachable,
                        MDNode *Weights = nullptr);
+  /// Where to check an access of Length bytes, if that is not fixed: before I,
+  /// but only reached if it is not empty.
+  Instruction *skipIfEmpty(Instruction *I, Value *Length);
   MDNode *emptyMetadata() { return MDNode::get(M.getContext(), {}); }
 
   void emitOobCheck(IRBuilder<> &IRB, Value *PtrInt, Value *Base,
@@ -469,10 +472,6 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
     // one-past pointers remain strictly inside the slot. Reject slot-boundary
     // escapes before storing/reloading them can recover a neighbouring base.
     IsOOB = IRB.CreateICmpUGE(Diff, AccessBound);
-    // Without TBI, the address -1 equals the unlimited size of foreign memory.
-    if (isEscapeCheck(Kind) && !Options.hasTBI())
-      IsOOB = IRB.CreateAnd(
-          IsOOB, IRB.CreateICmpNE(AllocSize, IRB.getInt64(-1)));
   } else {
     Value *TooWide = IRB.CreateICmpUGT(AccessSize, AccessBound);
     Value *Limit = IRB.CreateSub(AccessBound, AccessSize);
@@ -481,12 +480,21 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
   }
 
   // Foreign memory has no bounds, but a range around the null pointer wraps and
-  // fails the check. Test for that only after a failure: the weights keep both
-  // conditions from being merged into the hot path.
-  Instruction *OobTerm =
-      splitIf(IsOOB, InsertBefore, /*Unreachable=*/!Range,
-              Range ? MDBuilder(M.getContext()).createUnlikelyBranchWeights()
-                    : nullptr);
+  // fails the check, and so does an escape of the address -1. Test for that
+  // only after a failure: the weights keep both conditions from being merged
+  // into the hot path.
+  bool MayBeForeign = Range || isEscapeCheck(Kind);
+  Instruction *OobTerm = splitIf(
+      IsOOB, InsertBefore, /*Unreachable=*/!MayBeForeign,
+      MayBeForeign ? MDBuilder(M.getContext()).createUnlikelyBranchWeights()
+                   : nullptr);
+  if (MayBeForeign) {
+    IRBuilder<> B(OobTerm);
+    B.SetNoSanitizeMetadata();
+    OobTerm =
+        splitIf(B.CreateICmpNE(AllocSize, ConstantInt::getSigned(IntptrTy, -1)),
+                OobTerm, /*Unreachable=*/true);
+  }
   auto Report = [&](Instruction *Before, Value *Pointer, Value *IsWrite,
                     DebugLoc Loc) {
     IRBuilder<> B(Before);
@@ -505,12 +513,8 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
 
   IRBuilder<> B(OobTerm);
   B.SetNoSanitizeMetadata();
-  OobTerm =
-      splitIf(B.CreateICmpNE(AllocSize, ConstantInt::getSigned(IntptrTy, -1)),
-              OobTerm, /*Unreachable=*/true);
   // A range can start in bounds. The access that ends last is then out of
   // bounds itself. Report the one or the other, from where it is.
-  B.SetInsertPoint(OobTerm);
   Value *LowIsOOB = B.CreateICmpUGE(Diff, AccessBound);
   Value *LowIsWrite = IsWrite(Range->LowAccess->Kind);
   Value *LastIsWrite = IsWrite(Range->LastAccess->Kind);
@@ -548,6 +552,15 @@ Instruction *FlexFatSanitizer::splitIf(Value *Cond, Instruction *Before,
       SplitBlockAndInsertIfThen(Cond, Before, Unreachable, Weights);
   markNoSanitize(Then);
   return Then;
+}
+
+Instruction *FlexFatSanitizer::skipIfEmpty(Instruction *I, Value *Length) {
+  // No access of a constant length of zero is collected.
+  if (!Length || isa<ConstantInt>(Length))
+    return I;
+  IRBuilder<> B(I);
+  B.SetNoSanitizeMetadata();
+  return splitIf(B.CreateIsNotNull(Length), I, /*Unreachable=*/false);
 }
 
 Value *FlexFatSanitizer::getRecoveredBase(Value *CompanionBase) {
@@ -1017,33 +1030,19 @@ bool FlexFatSanitizer::instrumentPointerCheck(Instruction *I, Value *Ptr,
   if (!DynAccessSize && isStaticallyInBounds(PtrBounds, FixedAccessSize, Kind))
     return false;
 
-  IRBuilder<> IRB(I);
+  Instruction *CheckBefore = skipIfEmpty(I, DynAccessSize);
+  IRBuilder<> IRB(CheckBefore);
   IRB.SetNoSanitizeMetadata();
   Value *PtrInt = rawPointer(IRB, Ptr);
   Value *BasePtr = PtrBounds.CompanionBase;
   Value *BasePtrInt = rawPointer(IRB, BasePtr);
+  Value *AllocSize = getBaseSize(IRB, BasePtr, BasePtrInt);
   Value *SizeInt = nullptr;
   if (DynAccessSize)
     SizeInt = IRB.CreateZExtOrTrunc(DynAccessSize, IntptrTy);
-
-  Instruction *CheckInsertBefore = I;
-  std::optional<IRBuilder<>> GuardedIRB;
-  IRBuilder<> *CheckIRB = &IRB;
-  if (SizeInt) {
-    Value *NonZero = IRB.CreateICmpNE(SizeInt, ConstantInt::get(IntptrTy, 0));
-    Instruction *ThenTerm = splitIf(NonZero, I, /*Unreachable=*/false);
-    GuardedIRB.emplace(ThenTerm);
-    GuardedIRB->SetNoSanitizeMetadata();
-    CheckIRB = &*GuardedIRB;
-    CheckInsertBefore = ThenTerm;
-  }
-
-  Value *AllocSize = getBaseSize(*CheckIRB, BasePtr, BasePtrInt);
-
-  if (FixedAccessSize)
+  else if (FixedAccessSize)
     SizeInt = ConstantInt::get(IntptrTy, FixedAccessSize);
-  emitOobCheck(*CheckIRB, PtrInt, BasePtrInt, AllocSize, SizeInt,
-               CheckInsertBefore, Kind);
+  emitOobCheck(IRB, PtrInt, BasePtrInt, AllocSize, SizeInt, CheckBefore, Kind);
   return true;
 }
 
@@ -1325,15 +1324,9 @@ void FlexFatSanitizer::collectOperands(
 // checks have already dealt with those that share one. Later optimization may
 // reuse observations when no intervening operation can invalidate them.
 void FlexFatSanitizer::instrumentTemporal(const CheckedOperand &Access) {
-  Instruction *CheckBefore = Access.Inst;
+  Instruction *CheckBefore = skipIfEmpty(Access.Inst, Access.TagLength);
   IRBuilder<> B(CheckBefore);
   B.SetNoSanitizeMetadata();
-  if (!isa<ConstantInt>(Access.TagLength)) {
-    CheckBefore =
-        splitIf(B.CreateICmpNE(Access.TagLength, ConstantInt::get(IntptrTy, 0)),
-                CheckBefore, /*Unreachable=*/false);
-    B.SetInsertPoint(CheckBefore);
-  }
   // A proven same-slot root shares geometry, never the actual pointer tag.
   const GeometryRecord &G = getSlotGeometry(Access);
   Value *Tagged = G.Tagged;

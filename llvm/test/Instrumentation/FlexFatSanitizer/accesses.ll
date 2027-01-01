@@ -105,6 +105,16 @@ define void @memset(ptr %dst, i64 %n) {
   ret void
 }
 
+; A length that is known not to be zero needs no test for that.
+define void @fixed_memset(ptr %dst) {
+; CHECK-LABEL: @fixed_memset(
+; CHECK-NOT: br i1 true
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: call void @llvm.memset
+  call void @llvm.memset.p0.i64(ptr %dst, i8 0, i64 16, i1 false)
+  ret void
+}
+
 define void @empty_memset(ptr %dst) {
 ; CHECK-LABEL: @empty_memset(
 ; CHECK-NOT: call void @__flexfat_report_oob
