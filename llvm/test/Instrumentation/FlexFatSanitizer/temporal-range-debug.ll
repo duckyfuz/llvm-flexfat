@@ -14,9 +14,9 @@ target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 ; The first access is the highest one.
 define i8 @group(ptr %p, i64 %i) !dbg !4 {
 ; CHECK-LABEL: define i8 @group(
-; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 4, i32 1, i32 {{.*}}), !dbg [[STORE:![0-9]+]]
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 4, i32 1, i32 {{.*}}){{( #[0-9]+)?}}, !dbg [[STORE:![0-9]+]]
 ; CHECK: store i32 0, ptr %q8
-; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}), !dbg [[LOAD:![0-9]+]]
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}){{( #[0-9]+)?}}, !dbg [[LOAD:![0-9]+]]
 ; CHECK: load i8, ptr %q
 ; CHECK: ret i8
   %q = getelementptr i8, ptr %p, i64 %i, !dbg !10
@@ -29,11 +29,11 @@ define i8 @group(ptr %p, i64 %i) !dbg !4 {
 ; The first access is in the middle, and the loop walks down.
 define void @loop(ptr %p, i64 %n) !dbg !20 {
 ; CHECK-LABEL: define void @loop(
-; ON: call void @__flexfat_report_temporal_v3({{.*}}, i64 2, i32 0, i32 {{.*}}), !dbg [[LOOP_LOAD:![0-9]+]]
+; ON: call void @__flexfat_report_temporal_v3({{.*}}, i64 2, i32 0, i32 {{.*}}){{( #[0-9]+)?}}, !dbg [[LOOP_LOAD:![0-9]+]]
 ; CHECK: {{^}}loop:
-; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 2, i32 0, i32 {{.*}}), !dbg [[LOOP_LOAD:![0-9]+]]
-; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}}), !dbg [[LOOP_LOW:![0-9]+]]
-; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}}), !dbg [[LOOP_HIGH:![0-9]+]]
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 2, i32 0, i32 {{.*}}){{( #[0-9]+)?}}, !dbg [[LOOP_LOAD:![0-9]+]]
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}}){{( #[0-9]+)?}}, !dbg [[LOOP_LOW:![0-9]+]]
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}}){{( #[0-9]+)?}}, !dbg [[LOOP_HIGH:![0-9]+]]
 ; CHECK: ret void
 entry:
   %count = and i64 %n, 4294967295, !dbg !21
@@ -56,9 +56,9 @@ exit:
 ; An access without a location does not get that of another access.
 define i8 @no_location(ptr %p) !dbg !30 {
 ; CHECK-LABEL: define i8 @no_location(
-; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}), !nosanitize
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}){{( #[0-9]+)?}}, !nosanitize
 ; CHECK: load i8, ptr %p
-; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}), !dbg [[KNOWN:![0-9]+]]
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}){{( #[0-9]+)?}}, !dbg [[KNOWN:![0-9]+]]
 ; CHECK: ret i8
   %a = load i8, ptr %p
   %q = getelementptr i8, ptr %p, i64 1, !dbg !31

@@ -369,8 +369,9 @@ private:
   void collectOperands(Instruction *I,
                        SmallVectorImpl<CheckedOperand> &Operands);
   bool instrumentTemporal(const CheckedOperand &Access);
-  void emitTagCheck(IRBuilder<> &B, const GeometryRecord &G, Value *Tagged,
-                    Value *Length, CheckKind Kind, Instruction *InsertBefore);
+  CallInst *emitTagCheck(IRBuilder<> &B, const GeometryRecord &G, Value *Tagged,
+                         Value *Length, CheckKind Kind,
+                         Instruction *InsertBefore);
   Value *rawPointer(IRBuilder<> &IRB, Value *Ptr, const Twine &Name = "") {
     if (auto It = Geometries.find(Ptr);
         It != Geometries.end() && It->second.Raw)
@@ -582,17 +583,17 @@ void FlexFatSanitizer::emitOobCheck(
   Value *LastIsWrite = IsWrite(Range->LastAccess.Kind);
   DebugLoc LowLoc = Range->LowAccess.Inst->getDebugLoc();
   DebugLoc LastLoc = Range->LastAccess.Inst->getDebugLoc();
+  // Merged calls would lose their locations.
   if (LowLoc == LastLoc) {
     Value *Pointer = B.CreateSelect(LowIsOOB, PtrInt, LastPtrInt);
     if (LowIsWrite != LastIsWrite)
       LowIsWrite = B.CreateSelect(LowIsOOB, LowIsWrite, LastIsWrite);
-    Report(OobTerm, Pointer, LowIsWrite, LowLoc);
+    Report(OobTerm, Pointer, LowIsWrite, LowLoc)->setCannotMerge();
     return;
   }
   Instruction *LowTerm =
       SplitBlockAndInsertIfThen(LowIsOOB, OobTerm, /*Unreachable=*/true);
   markNoSanitize(LowTerm);
-  // Merged calls would lose their locations.
   Report(LowTerm, PtrInt, LowIsWrite, LowLoc)->setCannotMerge();
   Report(OobTerm, LastPtrInt, LastIsWrite, LastLoc)->setCannotMerge();
 }
@@ -1400,9 +1401,10 @@ bool FlexFatSanitizer::instrumentTemporal(const CheckedOperand &Access) {
   return true;
 }
 
-void FlexFatSanitizer::emitTagCheck(IRBuilder<> &B, const GeometryRecord &G,
-                                    Value *Tagged, Value *Length,
-                                    CheckKind Kind, Instruction *InsertBefore) {
+CallInst *FlexFatSanitizer::emitTagCheck(IRBuilder<> &B,
+                                         const GeometryRecord &G, Value *Tagged,
+                                         Value *Length, CheckKind Kind,
+                                         Instruction *InsertBefore) {
   auto *Generation = B.CreateLoad(B.getInt8Ty(), G.Entry, "flexfat.generation");
   Generation->setAlignment(Align(1));
   Value *Tag = B.CreateTrunc(B.CreateLShr(Tagged, 56), B.getInt8Ty());
@@ -1430,8 +1432,9 @@ void FlexFatSanitizer::emitTagCheck(IRBuilder<> &B, const GeometryRecord &G,
     RF->addFnAttr(Attribute::Cold);
     RF->addFnAttr(Attribute::NoReturn);
   }
-  B.CreateCall(Reporter, {Tagged, Length, B.getInt32(Kind == CheckKind::Write),
-                          B.CreateZExt(Generation, B.getInt32Ty())});
+  return B.CreateCall(Reporter,
+                      {Tagged, Length, B.getInt32(Kind == CheckKind::Write),
+                       B.CreateZExt(Generation, B.getInt32Ty())});
 }
 
 /// Whether V is X - (X % Step ? X % Step : Step), a multiple of the power of
@@ -1918,7 +1921,8 @@ void FlexFatSanitizer::emitRangeCheck(const RangeCheck &Range) {
       B.CreateAdd(B.CreatePtrToInt(Range.Root, IntptrTy), Range.First);
   Value *Length =
       B.CreateTypeSize(IntptrTy, DL.getTypeStoreSize(First.AccessTy));
-  emitTagCheck(B, G, Tagged, Length, First.Kind, Range.InsertBefore);
+  emitTagCheck(B, G, Tagged, Length, First.Kind, Range.InsertBefore)
+      ->setCannotMerge();
   for (const CheckedOperand &Op : Range.Members)
     Op.Inst->setMetadata("flexfat.temporal", emptyMetadata());
   ++NumRangeTagChecks;

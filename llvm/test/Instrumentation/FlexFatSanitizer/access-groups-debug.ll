@@ -44,7 +44,7 @@ define i8 @three(ptr %p, i64 %i) !dbg !20 {
 ; One report is enough if both ends have the same location.
 define void @one_line(ptr %p) !dbg !30 {
 ; CHECK-LABEL: define void @one_line(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i32 %{{[0-9]+}}), !dbg [[LINE:![0-9]+]]
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 %{{[0-9]+}}){{( #[0-9]+)?}}, !dbg [[LINE:![0-9]+]]
 ; CHECK: load i8, ptr %p
 ; CHECK: ret void
   %a = load i8, ptr %p, !dbg !31
