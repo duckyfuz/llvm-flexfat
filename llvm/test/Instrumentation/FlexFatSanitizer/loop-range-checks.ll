@@ -2,7 +2,7 @@
 ; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,WHOLE
 ; RUN: opt -passes='flexfat,flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT
 ; RUN: opt -passes='flexfat<no-loop-range-checks>,verify' -S %s | FileCheck %s --check-prefix=OFF
-; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT
+; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT,TAG
 
 ; Accesses that step linearly through one object are checked once, before the
 ; loop. Everything else keeps its check next to the access.
@@ -26,9 +26,14 @@ define void @increment(ptr %p, i32 %n) {
 ; CHECK: %flexfat.loop.travel = mul i64 {{.*}}, 4
 ; POINT: %flexfat.loop.length = add i64 %flexfat.loop.travel, 1,
 ; WHOLE: %flexfat.loop.length = add i64 %flexfat.loop.travel, 4,
-; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: [[LAST:%.*]] = add i64 {{.*}}, %flexfat.loop.last
+; CHECK: icmp ne i64 {{.*}}, -1
+; CHECK: [[LOW_IS_OOB:%.*]] = icmp uge i64
+; CHECK: [[BLAMED:%.*]] = select i1 [[LOW_IS_OOB]], i64 {{.*}}, i64 [[LAST]]
+; CHECK: call void @__flexfat_report_oob(i64 [[BLAMED]], {{.*}}, i32 0)
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 4, i32 0, i32 {{.*}})
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   %count = zext i32 %n to i64
@@ -52,8 +57,9 @@ define void @stencil(ptr %p, i32 %n) {
 ; POINT: %flexfat.loop.length = add i64 %flexfat.loop.travel, 3,
 ; CHECK: add i64 %flexfat.{{root.int|raw}}, 0,
 ; CHECK: call void @__flexfat_report_oob(
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   %count = zext i32 %n to i64
@@ -81,8 +87,9 @@ define void @downward(ptr %p, i32 %n) {
 ; CHECK-LABEL: @downward(
 ; CHECK: sub i64 {{.*}}, %flexfat.loop.travel
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   %count = zext i32 %n to i64
@@ -106,7 +113,7 @@ define void @wide_count(ptr %p, i64 %n) {
 ; CHECK: %flexfat.loop.travel = mul i64 [[COUNT]], 8
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   br label %loop
@@ -129,7 +136,7 @@ define void @guarded(ptr %p, i32 %n) {
 ; CHECK: loop.preheader:
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   %count = zext i32 %n to i64
@@ -150,9 +157,11 @@ exit:
 define void @copy(ptr %d, ptr %s, i32 %n) {
 ; CHECK-LABEL: @copy(
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   %count = zext i32 %n to i64
@@ -177,6 +186,7 @@ define void @conditional(ptr %p, i1 %c, i32 %n) {
 ; CHECK: loop:
 ; CHECK: access:
 ; CHECK: call void @__flexfat_report_oob(
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
 ; CHECK: ret void
 entry:
   %count = zext i32 %n to i64
@@ -226,6 +236,7 @@ define void @call_may_exit(ptr %p, i32 %n) {
 ; CHECK-NOT: flexfat.loop
 ; CHECK: loop:
 ; CHECK: call void @__flexfat_report_oob(
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
 ; CHECK: call void @may_exit()
 ; CHECK: ret void
 entry:
@@ -248,8 +259,10 @@ define void @indirect(ptr %p, ptr %index, i32 %n) {
 ; CHECK-LABEL: @indirect(
 ; CHECK: %flexfat.loop.travel
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 8, i32 0, i32 {{.*}})
 ; CHECK: loop:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
 ; CHECK: ret void
 entry:
   %count = zext i32 %n to i64
@@ -293,7 +306,7 @@ define void @mixed_widths(ptr %p, i32 %n) {
 ; WHOLE: %flexfat.loop.last = add i64 {{.*}}, 0,
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   %count = zext i32 %n to i64
@@ -317,8 +330,9 @@ define void @mixed_widths_downward(ptr %p, i32 %n) {
 ; POINT: %flexfat.loop.last = add i64 {{.*}}, 4,
 ; WHOLE: %flexfat.loop.last = add i64 {{.*}}, 0,
 ; CHECK: call void @__flexfat_report_oob(
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 8, i32 0, i32 {{.*}})
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   %count = zext i32 %n to i64
@@ -343,7 +357,7 @@ define void @scalar_remainder(ptr %p, i64 %n) {
 ; CHECK-LABEL: @scalar_remainder(
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   %rem = and i64 %n, 3
@@ -367,7 +381,7 @@ define void @scalar_remainder_2(ptr %p, i64 %n) {
 ; CHECK-LABEL: @scalar_remainder_2(
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   %neg = or i64 %n, -2
@@ -414,7 +428,7 @@ define void @step_over_far_end(ptr %p, i32 %n) {
 ; CHECK-LABEL: @step_over_far_end(
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
-; CHECK-NOT: __flexfat_report_oob
+; CHECK-NOT: call void @__flexfat_report_
 ; CHECK: ret void
 entry:
   br label %loop
@@ -456,6 +470,7 @@ define void @returned_argument(ptr %p, i64 %offset, i32 %n) {
 ; CHECK-NOT: flexfat.loop
 ; CHECK: {{^}}loop:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %x
 ; CHECK: ret void
 entry:
@@ -480,6 +495,7 @@ define void @annotated_pointer(ptr %p, i32 %n) {
 ; CHECK-NOT: flexfat.loop
 ; CHECK: {{^}}loop:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %r
 ; CHECK: ret void
 entry:

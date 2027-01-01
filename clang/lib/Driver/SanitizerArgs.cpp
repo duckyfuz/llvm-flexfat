@@ -1352,16 +1352,11 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
     GPUSanitize = true;
   }
 
-  if (const Arg *A = Args.getLastArg(options::OPT_sanitize_flexfat_tbi_EQ))
-    A->render(Args, CmdArgs);
-  if (const Arg *A = Args.getLastArg(
-          options::OPT_fsanitize_flexfat_check_whole_access,
-          options::OPT_fno_sanitize_flexfat_check_whole_access))
-    A->render(Args, CmdArgs);
-  if (const Arg *A =
-          Args.getLastArg(options::OPT_fsanitize_flexfat_loop_range_checks,
-                          options::OPT_fno_sanitize_flexfat_loop_range_checks))
-    A->render(Args, CmdArgs);
+  Args.addLastArg(CmdArgs, options::OPT_sanitize_flexfat_tbi_EQ);
+  Args.addLastArg(CmdArgs, options::OPT_fsanitize_flexfat_check_whole_access,
+                  options::OPT_fno_sanitize_flexfat_check_whole_access);
+  Args.addLastArg(CmdArgs, options::OPT_fsanitize_flexfat_loop_range_checks,
+                  options::OPT_fno_sanitize_flexfat_loop_range_checks);
 
   // Translate available CoverageFeatures to corresponding clang-cc1 flags.
   // Do it even if Sanitizers.empty() since some forms of coverage don't require

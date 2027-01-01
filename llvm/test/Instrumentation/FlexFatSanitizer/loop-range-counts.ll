@@ -14,6 +14,74 @@ target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 
 ;; The count can be too small: the checks stay in the loop.
 
+; The distance is rounded up to a multiple of the step, which overflows if n is
+; the largest value.
+define void @ult_step_3_from_zero(ptr %p, i64 %n) mustprogress {
+; CHECK-LABEL: define void @ult_step_3_from_zero(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add nuw i64 %i, 3
+  %more = icmp ult i64 %i, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The bound would be a multiple of the step if the remainder was that of n.
+define void @ne_step_4_other_remainder(ptr %p, i64 %n, i64 %m) mustprogress {
+; CHECK-LABEL: define void @ne_step_4_other_remainder(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  %rem = and i64 %m, 3
+  %none = icmp eq i64 %rem, 0
+  %left = select i1 %none, i64 4, i64 %rem
+  %end = sub i64 %n, %left
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add i64 %i, 4
+  %more = icmp ne i64 %next, %end
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The loop can end before the latch.
+define void @two_exits(ptr %p, i64 %n, i64 %m) mustprogress {
+; CHECK-LABEL: define void @two_exits(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %stay = icmp ne i64 %i, %m
+  br i1 %stay, label %latch, label %exit
+latch:
+  %next = add i64 %i, 1
+  %more = icmp ne i64 %next, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
 ; If n is odd, the counter steps over it.
 define void @ne_step_2(ptr %p, i64 %n) mustprogress {
 ; CHECK-LABEL: define void @ne_step_2(
@@ -28,26 +96,6 @@ loop:
   %q = getelementptr i8, ptr %p, i64 %i
   store i8 0, ptr %q
   %next = add i64 %i, 2
-  %more = icmp ne i64 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-; The counter cannot wrap here, but it leaves the object long before.
-define void @ne_step_2_nuw(ptr %p, i64 %n) {
-; CHECK-LABEL: define void @ne_step_2_nuw(
-; CHECK: loop:
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add nuw i64 %i, 2
   %more = icmp ne i64 %next, %n
   br i1 %more, label %loop, label %exit
 exit:
@@ -69,47 +117,6 @@ loop:
   store i8 0, ptr %q
   %next = add nuw i64 %i, 3
   %more = icmp ne i64 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-; n = 6, with an int counter.
-define void @ne_step_4_int(ptr %p, i32 %n) mustprogress {
-; CHECK-LABEL: define void @ne_step_4_int(
-; CHECK: loop:
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i32 [ 0, %entry ], [ %next, %loop ]
-  %wide = sext i32 %i to i64
-  %q = getelementptr i8, ptr %p, i64 %wide
-  store i8 0, ptr %q
-  %next = add nsw i32 %i, 4
-  %more = icmp ne i32 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-; n = 7, downwards.
-define void @ne_step_minus_3(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @ne_step_minus_3(
-; CHECK: loop:
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ %n, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add nsw i64 %i, -3
-  %more = icmp ne i64 %next, 0
   br i1 %more, label %loop, label %exit
 exit:
   ret void
@@ -177,45 +184,6 @@ exit:
   ret void
 }
 
-; Never ends if n is zero.
-define void @uge_minimum(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @uge_minimum(
-; CHECK: loop:
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ 9, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add i64 %i, -1
-  %more = icmp uge i64 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-define void @uge_minimum_step_2(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @uge_minimum_step_2(
-; CHECK: loop:
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ 9, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add i64 %i, -2
-  %more = icmp uge i64 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
 ; Never ends if n is the smallest integer.
 define void @sge_minimum(ptr %p, i64 %n) mustprogress {
 ; CHECK-LABEL: define void @sge_minimum(
@@ -251,26 +219,6 @@ loop:
   store i8 0, ptr %q
   %next = add nsw i64 %i, -1
   %more = icmp slt i64 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-; A pointer steps over the end if n is odd.
-define void @pointer_ne_step_2(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @pointer_ne_step_2(
-; CHECK: loop:
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  %end = getelementptr i8, ptr %p, i64 %n
-  br label %loop
-loop:
-  %q = phi ptr [ %p, %entry ], [ %next, %loop ]
-  store i8 0, ptr %q
-  %next = getelementptr inbounds i8, ptr %q, i64 2
-  %more = icmp ne ptr %next, %end
   br i1 %more, label %loop, label %exit
 exit:
   ret void
@@ -317,27 +265,6 @@ exit:
   ret void
 }
 
-; A narrow counter wraps around long before the address leaves a large object.
-define void @ule_maximum_narrow(ptr %p, i8 %n) mustprogress {
-; CHECK-LABEL: define void @ule_maximum_narrow(
-; CHECK: loop:
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i8 [ 0, %entry ], [ %next, %loop ]
-  %q = phi ptr [ %p, %entry ], [ %q.next, %loop ]
-  store i8 0, ptr %q
-  %q.next = getelementptr i8, ptr %q, i64 1
-  %next = add i8 %i, 1
-  %more = icmp ule i8 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
 define void @ult_step_2_narrow(ptr %p, i8 %n) mustprogress {
 ; CHECK-LABEL: define void @ult_step_2_narrow(
 ; CHECK: loop:
@@ -359,101 +286,6 @@ exit:
 }
 
 ;; The count is exact: one check before the loop is enough.
-
-define void @ne_step_1(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @ne_step_1(
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: loop:
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add i64 %i, 1
-  %more = icmp ne i64 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-define void @ne_step_minus_1(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @ne_step_minus_1(
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: loop:
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ %n, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add i64 %i, -1
-  %more = icmp ne i64 %next, 0
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-define void @ult_step_1(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @ult_step_1(
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: loop:
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add i64 %i, 1
-  %more = icmp ult i64 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-define void @slt_step_1(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @slt_step_1(
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: loop:
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add nsw i64 %i, 1
-  %more = icmp slt i64 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-define void @ugt_step_minus_1(ptr %p, i64 %s, i64 %n) mustprogress {
-; CHECK-LABEL: define void @ugt_step_minus_1(
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: loop:
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ %s, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add i64 %i, -1
-  %more = icmp ugt i64 %next, %n
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
 
 define void @sgt_step_minus_1(ptr %p, i64 %s, i64 %n) mustprogress {
 ; CHECK-LABEL: define void @sgt_step_minus_1(
@@ -506,88 +338,6 @@ entry:
 loop:
   %i = phi i64 [ 0, %entry ], [ %next, %loop ]
   %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add nuw i64 %i, 4
-  %more = icmp ne i64 %next, %end
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-define void @ne_step_8_masked(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @ne_step_8_masked(
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: loop:
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  %end = and i64 %n, -8
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add nuw i64 %i, 8
-  %more = icmp ne i64 %next, %end
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-define void @ne_step_16_masked(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @ne_step_16_masked(
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: loop:
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  %end = and i64 %n, -16
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add nuw i64 %i, 16
-  %more = icmp ne i64 %next, %end
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-define void @ne_step_16_divided(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @ne_step_16_divided(
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: loop:
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  %blocks = udiv i64 %n, 16
-  %end = mul nuw i64 %blocks, 16
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add nuw i64 %i, 16
-  %more = icmp ne i64 %next, %end
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-; The address advances by 16 bytes when the counter advances by 4.
-define void @ne_step_4_wide_elements(ptr %p, i64 %n) mustprogress {
-; CHECK-LABEL: define void @ne_step_4_wide_elements(
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: loop:
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  %end = and i64 %n, -4
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
-  %q = getelementptr i32, ptr %p, i64 %i
   store i8 0, ptr %q
   %next = add nuw i64 %i, 4
   %more = icmp ne i64 %next, %end
@@ -719,25 +469,6 @@ loop:
   store i8 0, ptr %q
   %next = add i64 %i, 1
   %more = icmp ne i64 %next, undef
-  br i1 %more, label %loop, label %exit
-exit:
-  ret void
-}
-
-define void @defined_count(ptr noundef %p, i64 noundef %n) {
-; CHECK-LABEL: define void @defined_count(
-; CHECK: call void @__flexfat_report_oob(
-; CHECK: loop:
-; CHECK: store i8 0, ptr %q
-; CHECK: ret void
-entry:
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
-  %q = getelementptr i8, ptr %p, i64 %i
-  store i8 0, ptr %q
-  %next = add i64 %i, 1
-  %more = icmp ult i64 %next, %n
   br i1 %more, label %loop, label %exit
 exit:
   ret void

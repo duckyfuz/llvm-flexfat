@@ -1,9 +1,11 @@
-; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --implicit-check-not='call void @__flexfat_report_oob'
-; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --implicit-check-not='call void @__flexfat_report_oob'
+; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK --implicit-check-not='call void @__flexfat_report_'
+; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --check-prefixes=CHECK --implicit-check-not='call void @__flexfat_report_'
+; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,TAG --implicit-check-not='call void @__flexfat_report_'
 
 ; A check for several accesses blames one of the two ends of its range. The
 ; report must have the operation and the location of that access, with the calls
-; it was inlined through.
+; it was inlined through. Merged calls would lose it. A tag check has the
+; operation, the width and the location of the first access instead.
 
 target triple = "aarch64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
@@ -11,8 +13,9 @@ target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 ; The accesses are inlined from two functions. The last one comes first.
 define i8 @inlined(ptr %p, i64 %i) !dbg !4 {
 ; CHECK-LABEL: define i8 @inlined(
-; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0){{( #[0-9]+)?}}, !dbg [[LOAD:![0-9]+]]
-; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 1){{( #[0-9]+)?}}, !dbg [[STORE:![0-9]+]]
+; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0) [[NOMERGE:#[0-9]+]], !dbg [[LOAD:![0-9]+]]
+; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 1) [[NOMERGE]], !dbg [[STORE:![0-9]+]]
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}}) [[NOMERGE]], !dbg [[STORE]]
 ; CHECK: store i8 0, ptr %q8
 ; CHECK: load i8, ptr %q
 ; CHECK: ret i8
@@ -26,8 +29,9 @@ define i8 @inlined(ptr %p, i64 %i) !dbg !4 {
 ; Neither end of the range is the first access.
 define i8 @three(ptr %p, i64 %i) !dbg !20 {
 ; CHECK-LABEL: define i8 @three(
-; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0){{( #[0-9]+)?}}, !dbg [[LOW:![0-9]+]]
-; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0){{( #[0-9]+)?}}, !dbg [[LAST:![0-9]+]]
+; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0) [[NOMERGE]], !dbg [[LOW:![0-9]+]]
+; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0) [[NOMERGE]], !dbg [[LAST:![0-9]+]]
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}) [[NOMERGE]], !dbg [[FIRST:![0-9]+]]
 ; CHECK: load i8, ptr %q
 ; CHECK: ret i8
   %q = getelementptr i8, ptr %p, i64 %i, !dbg !21
@@ -44,7 +48,8 @@ define i8 @three(ptr %p, i64 %i) !dbg !20 {
 ; One report is enough if both ends have the same location.
 define void @one_line(ptr %p) !dbg !30 {
 ; CHECK-LABEL: define void @one_line(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i32 %{{[0-9]+}}){{( #[0-9]+)?}}, !dbg [[LINE:![0-9]+]]
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 %{{[0-9]+}}) [[NOMERGE]], !dbg [[LINE:![0-9]+]]
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}) [[NOMERGE]], !dbg [[LINE]]
 ; CHECK: load i8, ptr %p
 ; CHECK: ret void
   %a = load i8, ptr %p, !dbg !31
@@ -56,8 +61,9 @@ define void @one_line(ptr %p) !dbg !30 {
 ; An access without a location does not get that of another access.
 define i8 @no_location(ptr %p) !dbg !40 {
 ; CHECK-LABEL: define i8 @no_location(
-; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0){{( #[0-9]+)?}}, !dbg [[KNOWN:![0-9]+]]
-; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0){{( #[0-9]+)?}}, !nosanitize
+; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0) [[NOMERGE]], !dbg [[KNOWN:![0-9]+]]
+; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0) [[NOMERGE]], !nosanitize
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}) [[NOMERGE]], !nosanitize
 ; CHECK: load i8, ptr %p
 ; CHECK: ret i8
   %a = load i8, ptr %p
@@ -70,8 +76,9 @@ define i8 @no_location(ptr %p) !dbg !40 {
 ; The same holds for a check before a loop.
 define void @loop(ptr %p, i64 %n) !dbg !50 {
 ; CHECK-LABEL: define void @loop(
-; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0){{( #[0-9]+)?}}, !dbg [[LOOP_LOAD:![0-9]+]]
-; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 1){{( #[0-9]+)?}}, !dbg [[LOOP_STORE:![0-9]+]]
+; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 0) [[NOMERGE]], !dbg [[LOOP_LOAD:![0-9]+]]
+; CHECK-DAG: call void @__flexfat_report_oob({{.*}}, i32 1) [[NOMERGE]], !dbg [[LOOP_STORE:![0-9]+]]
+; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}) [[NOMERGE]], !dbg [[LOOP_LOAD]]
 ; CHECK: loop:
 ; CHECK: ret void
 entry:
@@ -89,10 +96,22 @@ exit:
   ret void, !dbg !51
 }
 
+; The reports of single accesses may be merged.
+define void @single(ptr %p) {
+; CHECK-LABEL: define void @single(
+; CHECK: call void @__flexfat_report_oob({{[^#]*$}}
+; TAG: call void @__flexfat_report_temporal_v3({{[^#]*$}}
+; CHECK: ret void
+  store i8 1, ptr %p
+  ret void
+}
+
+; CHECK: attributes [[NOMERGE]] = { nomerge }
 ; CHECK-DAG: [[LOAD]] = !DILocation(line: 2, {{.*}}inlinedAt: [[LOAD_CALL:![0-9]+]])
 ; CHECK-DAG: [[LOAD_CALL]] = distinct !DILocation(line: 11,
 ; CHECK-DAG: [[STORE]] = !DILocation(line: 5, {{.*}}inlinedAt: [[STORE_CALL:![0-9]+]])
 ; CHECK-DAG: [[STORE_CALL]] = distinct !DILocation(line: 10,
+; TAG-DAG: [[FIRST]] = !DILocation(line: 21,
 ; CHECK-DAG: [[LOW]] = !DILocation(line: 22,
 ; CHECK-DAG: [[LAST]] = !DILocation(line: 23,
 ; CHECK-DAG: [[LINE]] = !DILocation(line: 31,
