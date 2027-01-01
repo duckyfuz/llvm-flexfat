@@ -10,6 +10,7 @@ define void @distance(ptr %p) {
 ; CHECK-LABEL: define void @distance(
 ; CHECK: icmp ugt i64 2097153,
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %p
 ; CHECK: store i8 0, ptr %above
 ; CHECK: store i8 0, ptr %below
@@ -33,6 +34,7 @@ define void @two_ranges(ptr %p) {
 ; CHECK: store i8 0, ptr %p
 ; CHECK: icmp ugt i64 2,
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %far
 ; CHECK: store i8 1, ptr %far1
 ; CHECK: ret void
@@ -49,6 +51,7 @@ define void @open_groups(ptr %a, ptr %b, ptr %c) {
 ; CHECK-LABEL: define void @open_groups(
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %a
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %b
 ; CHECK-COUNT-14: call void @__flexfat_report_oob({{.*}}, i32 1)

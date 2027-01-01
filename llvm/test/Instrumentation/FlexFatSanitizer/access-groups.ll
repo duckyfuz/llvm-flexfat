@@ -33,6 +33,7 @@ define i8 @out_of_order(ptr %p, i64 %i) {
 ; CHECK-LABEL: define i8 @out_of_order(
 ; ON: icmp ugt i64 5,
 ; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %q
@@ -57,6 +58,7 @@ define i8 @out_of_order(ptr %p, i64 %i) {
 define void @same_address(ptr %p) {
 ; CHECK-LABEL: define void @same_address(
 ; ON: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i32, ptr %p
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 1)
@@ -73,6 +75,7 @@ define i64 @wide_first(ptr %p) {
 ; CHECK-LABEL: define i64 @wide_first(
 ; POINT: icmp ugt i64 5,
 ; WHOLE: icmp ugt i64 8,
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 8, i32 0, i32 {{.*}})
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
@@ -94,6 +97,7 @@ define i64 @wide_last(ptr %p) {
 ; POINT: icmp ugt i64 5,
 ; WHOLE: icmp ugt i64 12,
 ; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %p
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
@@ -111,9 +115,11 @@ define i64 @wide_last(ptr %p) {
 define i8 @interleaved(ptr %p, ptr %q) {
 ; CHECK-LABEL: define i8 @interleaved(
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %p
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q
 ; TAG-NOT: call void @__flexfat_report_temporal
@@ -138,8 +144,10 @@ define i8 @interleaved(ptr %p, ptr %q) {
 define i8 @loaded_root(ptr %p) {
 ; CHECK-LABEL: define i8 @loaded_root(
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: %q = load ptr, ptr %p
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %q
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %p1
@@ -162,6 +170,7 @@ define i8 @harmless_call(ptr %p) {
 ; CHECK-LABEL: define i8 @harmless_call(
 ; ON: icmp ugt i64 2,
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %p
 ; CHECK: call void @harmless()
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
@@ -179,6 +188,7 @@ define i8 @harmless_call(ptr %p) {
 define i8 @memcpy_between(ptr %p, ptr %other) {
 ; CHECK-LABEL: define i8 @memcpy_between(
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %p
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
@@ -199,6 +209,7 @@ define i8 @memcpy_between(ptr %p, ptr %other) {
 define void @stored_pointers(ptr %p, ptr %object, i64 %i, i64 %j) {
 ; CHECK-LABEL: define void @stored_pointers(
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: store ptr %x, ptr %p
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 1)
@@ -222,12 +233,14 @@ define void @early_exit(ptr %p, i64 %n) {
 ; CHECK: loop:
 ; ON: icmp ugt i64 2,
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %q0
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %q1
 ; CHECK: latch:
 ; ON: icmp ugt i64 2,
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %q2
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %q3
@@ -260,6 +273,7 @@ define void @pointer_walk(ptr %p) {
 ; CHECK: loop:
 ; ON: icmp ugt i64 2,
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %q
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %q1
@@ -282,11 +296,13 @@ exit:
 define void @loop_range_and_group(ptr %p, ptr %index, i32 %n) {
 ; CHECK-LABEL: define void @loop_range_and_group(
 ; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: loop:
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i64, ptr %slot
 ; ON: icmp ugt i64 2,
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %q
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %q1
@@ -316,12 +332,14 @@ define i8 @unknown_call(ptr %p) {
 ; CHECK-LABEL: define i8 @unknown_call(
 ; ON: icmp ugt i64 2,
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %p
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %p1
 ; CHECK: call void @unknown()
 ; ON: icmp ugt i64 2,
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %p2
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %p3
@@ -494,6 +512,7 @@ define void @known_size() {
 define void @partly_known_size() {
 ; CHECK-LABEL: define void @partly_known_size(
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i32 0, ptr %q
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i32 0, ptr %r
@@ -517,6 +536,7 @@ define i8 @returned_argument(ptr %p, i64 %i) {
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %r
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %q1
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i8, ptr %q2
@@ -539,6 +559,7 @@ define void @pointer_phi(ptr %p, i32 %stop) {
 ; CHECK-LABEL: define void @pointer_phi(
 ; CHECK: {{^}}loop:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i32, ptr %q,
 ; CHECK-NOT: __flexfat_report_oob
 ; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)

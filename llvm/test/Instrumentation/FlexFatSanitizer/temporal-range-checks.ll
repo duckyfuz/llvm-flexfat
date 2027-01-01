@@ -22,6 +22,7 @@ target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 define void @same_address(ptr %p, i32 %n) {
 ; CHECK-LABEL: define void @same_address(
 ; ON: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; ON: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: {{^}}loop:
 ; OFF: call void @__flexfat_report_oob(
@@ -45,6 +46,7 @@ exit:
 ; The store is first in the function, but the load is first in the loop.
 define void @block_order(ptr %p, i32 %n) {
 ; CHECK-LABEL: define void @block_order(
+; ON: call void @__flexfat_report_oob(
 ; ON: call void @__flexfat_report_oob(
 ; ON: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: {{^}}latch:
@@ -78,6 +80,7 @@ define void @nested(ptr %p, i32 %n, i32 %rows) {
 ; CHECK-LABEL: define void @nested(
 ; CHECK: {{^}}outer:
 ; CHECK: call void @unknown()
+; ON: call void @__flexfat_report_oob(
 ; ON: call void @__flexfat_report_oob(
 ; ON: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: {{^}}loop:
@@ -117,6 +120,7 @@ define void @group_zero_size(ptr %p, i64 %i) {
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: store {} zeroinitializer, ptr %q,
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q1,
 ; OFF: call void @__flexfat_report_oob(
@@ -157,6 +161,7 @@ exit:
 define void @loop_strlen(ptr %p, i32 %n) {
 ; CHECK-LABEL: define void @loop_strlen(
 ; ON: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; ON: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: {{^}}loop:
 ; OFF: call void @__flexfat_report_oob(
@@ -186,6 +191,7 @@ define void @group_blockers_outside(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_blockers_outside(
 ; CHECK: call void @unknown()
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -206,6 +212,7 @@ define void @group_blockers_outside(ptr %p, i64 %i) {
 define void @group_harmless(ptr %p, i64 %i) !dbg !4 {
 ; CHECK-LABEL: define void @group_harmless(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -240,6 +247,7 @@ define void @group_harmless(ptr %p, i64 %i) !dbg !4 {
 define void @group_release_last(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_release_last(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -255,6 +263,7 @@ define void @group_release_last(ptr %p, i64 %i) {
 
 define void @loop_unknown(ptr %p, i32 %n) {
 ; CHECK-LABEL: define void @loop_unknown(
+; ON: call void @__flexfat_report_oob(
 ; ON: call void @__flexfat_report_oob(
 ; CHECK: {{^}}loop:
 ; OFF: call void @__flexfat_report_oob(
@@ -283,6 +292,7 @@ exit:
 define void @loop_unknown_last(ptr %p, i32 %n) {
 ; CHECK-LABEL: define void @loop_unknown_last(
 ; ON: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: {{^}}loop:
 ; OFF: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
@@ -309,6 +319,7 @@ exit:
 ; The call might never happen.
 define void @loop_conditional_call(ptr %p, i32 %n) {
 ; CHECK-LABEL: define void @loop_conditional_call(
+; ON: call void @__flexfat_report_oob(
 ; ON: call void @__flexfat_report_oob(
 ; CHECK: {{^}}loop:
 ; OFF: call void @__flexfat_report_oob(
@@ -340,6 +351,7 @@ exit:
 define void @group_may_wait(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_may_wait(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -357,6 +369,7 @@ define void @group_may_wait(ptr %p, i64 %i) {
 define void @group_nobuiltin(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_nobuiltin(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -405,6 +418,7 @@ unwind:
 define void @group_unknown(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_unknown(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -422,6 +436,7 @@ define void @group_unknown(ptr %p, i64 %i) {
 define void @group_nofree_only(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_nofree_only(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -439,6 +454,7 @@ define void @group_nofree_only(ptr %p, i64 %i) {
 define void @group_nosync_only(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_nosync_only(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -456,6 +472,7 @@ define void @group_nosync_only(ptr %p, i64 %i) {
 define void @group_asm(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_asm(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -473,6 +490,7 @@ define void @group_asm(ptr %p, i64 %i) {
 define void @group_fence(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_fence(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -490,6 +508,7 @@ define void @group_fence(ptr %p, i64 %i) {
 define void @group_acquire_load(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_acquire_load(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -507,6 +526,7 @@ define void @group_acquire_load(ptr %p, i64 %i) {
 define void @group_release_store(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_release_store(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -524,6 +544,7 @@ define void @group_release_store(ptr %p, i64 %i) {
 define void @group_acquire_rmw(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_acquire_rmw(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -541,6 +562,7 @@ define void @group_acquire_rmw(ptr %p, i64 %i) {
 define void @group_seq_cst_cmpxchg(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_seq_cst_cmpxchg(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -559,6 +581,7 @@ define void @group_seq_cst_cmpxchg(ptr %p, i64 %i) {
 define void @group_blocked_late(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_blocked_late(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
@@ -583,12 +606,14 @@ define void @group_blocked_late(ptr %p, i64 %i) {
 define void @group_one_blocked(ptr %p, ptr %o, i64 %i) {
 ; CHECK-LABEL: define void @group_one_blocked(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load i8, ptr %q,
 ; OFF: call void @__flexfat_report_oob(
 ; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
 ; CHECK: store i8 1, ptr %q1,
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 2, i32 0, i32 {{.*}})
 ; CHECK: load i16, ptr %r,
 ; CHECK: call void @unknown()
@@ -612,6 +637,7 @@ define void @group_one_blocked(ptr %p, ptr %o, i64 %i) {
 define void @group_acquire_member(ptr %p, i64 %i) {
 ; CHECK-LABEL: define void @group_acquire_member(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
 ; CHECK: load atomic i8, ptr %q acquire,
 ; OFF: call void @__flexfat_report_oob(
@@ -667,6 +693,7 @@ define internal void @instrumented_callee(ptr %p) nofree nosync nounwind willret
 define void @group_instrumented_callee(ptr %p, ptr %other) {
 ; CHECK-LABEL: define void @group_instrumented_callee(
 ; CHECK: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
 ; CHECK: store i8 1, ptr %p
 ; CHECK: call void @instrumented_callee(

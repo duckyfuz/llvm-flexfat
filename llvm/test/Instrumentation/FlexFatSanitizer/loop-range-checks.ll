@@ -26,11 +26,15 @@ define void @increment(ptr %p, i32 %n) {
 ; CHECK: %flexfat.loop.travel = mul i64 {{.*}}, 4
 ; POINT: %flexfat.loop.length = add i64 %flexfat.loop.travel, 1,
 ; WHOLE: %flexfat.loop.length = add i64 %flexfat.loop.travel, 4,
-; CHECK: [[LAST:%.*]] = add i64 {{.*}}, %flexfat.loop.last
+; CHECK-DAG: [[FIRST:%.*]] = add i64 {{.*}}, 0,
+; CHECK-DAG: [[LAST:%.*]] = add i64 {{.*}}, %flexfat.loop.last,
 ; CHECK: icmp ne i64 {{.*}}, -1
 ; CHECK: [[LOW_IS_OOB:%.*]] = icmp uge i64
-; CHECK: [[BLAMED:%.*]] = select i1 [[LOW_IS_OOB]], i64 {{.*}}, i64 [[LAST]]
-; CHECK: call void @__flexfat_report_oob(i64 [[BLAMED]], {{.*}}, i32 0)
+; CHECK: br i1 [[LOW_IS_OOB]], label %[[LOW:[0-9]+]], label %[[REST:[0-9]+]]
+; CHECK: [[LOW]]:
+; CHECK: call void @__flexfat_report_oob(i64 [[FIRST]], {{.*}}, i32 0)
+; CHECK: [[REST]]:
+; CHECK: call void @__flexfat_report_oob(i64 [[LAST]], {{.*}}, i32 0)
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 4, i32 0, i32 {{.*}})
 ; CHECK: loop:
 ; CHECK-NOT: call void @__flexfat_report_

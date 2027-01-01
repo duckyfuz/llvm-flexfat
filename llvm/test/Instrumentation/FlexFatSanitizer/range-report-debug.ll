@@ -45,10 +45,11 @@ define i8 @three(ptr %p, i64 %i) !dbg !20 {
   ret i8 %abc, !dbg !21
 }
 
-; One report is enough if both ends have the same location.
+; Both ends of a range can have the same location.
 define void @one_line(ptr %p) !dbg !30 {
 ; CHECK-LABEL: define void @one_line(
-; CHECK: call void @__flexfat_report_oob({{.*}}, i32 %{{[0-9]+}}) [[NOMERGE]], !dbg [[LINE:![0-9]+]]
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0) [[NOMERGE]], !dbg [[LINE:![0-9]+]]
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1) [[NOMERGE]], !dbg [[LINE]]
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}}) [[NOMERGE]], !dbg [[LINE]]
 ; CHECK: load i8, ptr %p
 ; CHECK: ret void

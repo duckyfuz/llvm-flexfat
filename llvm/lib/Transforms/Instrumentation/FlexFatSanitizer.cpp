@@ -495,42 +495,33 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
         splitIf(B.CreateICmpNE(AllocSize, ConstantInt::getSigned(IntptrTy, -1)),
                 OobTerm, /*Unreachable=*/true);
   }
-  auto Report = [&](Instruction *Before, Value *Pointer, Value *IsWrite,
+  auto Report = [&](Instruction *Before, Value *Pointer, CheckKind Kind,
                     DebugLoc Loc) {
     IRBuilder<> B(Before);
     B.SetCurrentDebugLocation(Loc);
     B.SetNoSanitizeMetadata();
-    return B.CreateCall(getReportOobFn(),
-                        {Pointer, Base, AccessBound, IsWrite});
-  };
-  auto IsWrite = [&](CheckKind K) {
-    return IRB.getInt32(K == CheckKind::Write);
+    return B.CreateCall(
+        getReportOobFn(),
+        {Pointer, Base, AccessBound, B.getInt32(Kind == CheckKind::Write)});
   };
   if (!Range) {
-    Report(OobTerm, PtrInt, IsWrite(Kind), IRB.getCurrentDebugLocation());
+    Report(OobTerm, PtrInt, Kind, IRB.getCurrentDebugLocation());
     return;
   }
 
+  // A range can start in bounds. The access that ends last is then out of
+  // bounds itself. Report the one or the other, from where it is. Merged calls
+  // would lose their locations.
   IRBuilder<> B(OobTerm);
   B.SetNoSanitizeMetadata();
-  // A range can start in bounds. The access that ends last is then out of
-  // bounds itself. Report the one or the other, from where it is.
-  Value *LowIsOOB = B.CreateICmpUGE(Diff, AccessBound);
-  Value *LowIsWrite = IsWrite(Range->LowAccess->Kind);
-  Value *LastIsWrite = IsWrite(Range->LastAccess->Kind);
-  DebugLoc LowLoc = Range->LowAccess->Inst->getDebugLoc();
-  DebugLoc LastLoc = Range->LastAccess->Inst->getDebugLoc();
-  // Merged calls would lose their locations.
-  if (LowLoc == LastLoc) {
-    Value *Pointer = B.CreateSelect(LowIsOOB, PtrInt, LastPtrInt);
-    if (LowIsWrite != LastIsWrite)
-      LowIsWrite = B.CreateSelect(LowIsOOB, LowIsWrite, LastIsWrite);
-    Report(OobTerm, Pointer, LowIsWrite, LowLoc)->setCannotMerge();
-    return;
-  }
-  Instruction *LowTerm = splitIf(LowIsOOB, OobTerm, /*Unreachable=*/true);
-  Report(LowTerm, PtrInt, LowIsWrite, LowLoc)->setCannotMerge();
-  Report(OobTerm, LastPtrInt, LastIsWrite, LastLoc)->setCannotMerge();
+  Instruction *LowTerm = splitIf(B.CreateICmpUGE(Diff, AccessBound), OobTerm,
+                                 /*Unreachable=*/true);
+  auto ReportMember = [&](Instruction *Before, Value *Pointer,
+                          const CheckedOperand &Op) {
+    Report(Before, Pointer, Op.Kind, Op.Inst->getDebugLoc())->setCannotMerge();
+  };
+  ReportMember(LowTerm, PtrInt, *Range->LowAccess);
+  ReportMember(OobTerm, LastPtrInt, *Range->LastAccess);
 }
 
 bool FlexFatSanitizer::shouldSkipInstruction(const Instruction *I) const {

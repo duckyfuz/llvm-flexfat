@@ -290,6 +290,7 @@ exit:
 define void @sgt_step_minus_1(ptr %p, i64 %s, i64 %n) mustprogress {
 ; CHECK-LABEL: define void @sgt_step_minus_1(
 ; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK: store i8 0, ptr %q
 ; CHECK: ret void
@@ -308,6 +309,7 @@ exit:
 
 define void @slt_step_2(ptr %p, i64 %n) mustprogress {
 ; CHECK-LABEL: define void @slt_step_2(
+; CHECK: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK: store i8 0, ptr %q
@@ -328,6 +330,7 @@ exit:
 ; The form of a vectorized loop.
 define void @ne_step_4_masked(ptr %p, i64 %n) mustprogress {
 ; CHECK-LABEL: define void @ne_step_4_masked(
+; CHECK: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK: store i8 0, ptr %q
@@ -350,6 +353,7 @@ exit:
 define void @ne_step_8_from_16(ptr %p, i64 %n) mustprogress {
 ; CHECK-LABEL: define void @ne_step_8_from_16(
 ; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK: store i8 0, ptr %q
 ; CHECK: ret void
@@ -370,6 +374,7 @@ exit:
 
 define void @pointer_ne_step_16(ptr %p, i64 %n) mustprogress {
 ; CHECK-LABEL: define void @pointer_ne_step_16(
+; CHECK: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK: store i8 0, ptr %q
@@ -396,6 +401,7 @@ define void @unused_bound(ptr noundef %p, i64 noundef %n, i64 %m) {
 ; CHECK-LABEL: define void @unused_bound(
 ; CHECK: freeze i{{[0-9]+}}
 ; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK: store i8 0, ptr %q
 ; CHECK: ret void
@@ -418,6 +424,7 @@ define void @unknown_count(ptr noundef %p, i64 %n) {
 ; CHECK-LABEL: define void @unknown_count(
 ; CHECK: freeze i{{[0-9]+}}
 ; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK: store i8 0, ptr %q
 ; CHECK: ret void
@@ -437,6 +444,7 @@ exit:
 define void @unknown_start(ptr noundef %p, i64 %s, i64 noundef %n) {
 ; CHECK-LABEL: define void @unknown_start(
 ; CHECK: freeze i{{[0-9]+}}
+; CHECK: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK: store i8 0, ptr %q
@@ -458,6 +466,7 @@ exit:
 define void @undef_count(ptr noundef %p) {
 ; CHECK-LABEL: define void @undef_count(
 ; CHECK-NOT: {{= (add|sub|mul|icmp|select|or|and) .*(undef|poison)}}
+; CHECK: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: store i8 0, ptr %q
 ; CHECK: ret void
