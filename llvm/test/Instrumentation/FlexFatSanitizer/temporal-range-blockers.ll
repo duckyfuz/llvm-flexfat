@@ -37,6 +37,8 @@ declare void @unknown() nounwind willreturn
 declare void @may_synchronize() nofree nounwind willreturn
 declare void @may_free() nosync nounwind willreturn
 declare void @may_not_return()
+declare i32 @may_wait() nofree nounwind willreturn memory(read)
+declare i64 @strlen(ptr) nofree nounwind willreturn memory(argmem: read)
 declare void @free(ptr) nounwind willreturn
 declare ptr @realloc(ptr, i64) nounwind willreturn
 declare void @_ZdlPv(ptr) nounwind willreturn
@@ -496,6 +498,94 @@ exit:
 }
 
 ; Nothing can be checked early if the loop may end in the middle of an iteration.
+; A function that only reads can still wait for a thread that frees the object.
+define void @loop_may_wait(ptr %p, i32 %n) {
+; CHECK-LABEL: define void @loop_may_wait(
+; ON: call void @__flexfat_report_oob(
+; CHECK: {{^}}loop:
+; OFF: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; OFF: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: {{^}}exit:
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  %v = load i8, ptr %q
+  %r = call i32 @may_wait()
+  store i8 1, ptr %q
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+define void @group_may_wait(ptr %p, i64 %i) {
+; CHECK-LABEL: define void @group_may_wait(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: load i8, ptr %q,
+; OFF: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: store i8 1, ptr %q1,
+; CHECK: ret void
+  %q = getelementptr i8, ptr %p, i64 %i
+  %q1 = getelementptr i8, ptr %q, i64 1
+  %v = load i8, ptr %q
+  %r = call i32 @may_wait()
+  store i8 1, ptr %q1
+  ret void
+}
+
+; This may not be the library function.
+define void @loop_nobuiltin(ptr %p, i32 %n) {
+; CHECK-LABEL: define void @loop_nobuiltin(
+; ON: call void @__flexfat_report_oob(
+; CHECK: {{^}}loop:
+; OFF: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; OFF: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: {{^}}exit:
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  %v = load i8, ptr %q
+  %r = call i64 @strlen(ptr @flag) nobuiltin
+  store i8 1, ptr %q
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+define void @group_nobuiltin(ptr %p, i64 %i) {
+; CHECK-LABEL: define void @group_nobuiltin(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: load i8, ptr %q,
+; OFF: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: store i8 1, ptr %q1,
+; CHECK: ret void
+  %q = getelementptr i8, ptr %p, i64 %i
+  %q1 = getelementptr i8, ptr %q, i64 1
+  %v = load i8, ptr %q
+  %r = call i64 @strlen(ptr @flag) nobuiltin
+  store i8 1, ptr %q1
+  ret void
+}
+
 define void @loop_may_not_return(ptr %p, i32 %n) {
 ; CHECK-LABEL: define void @loop_may_not_return(
 ; CHECK: {{^}}loop:

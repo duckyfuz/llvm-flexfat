@@ -466,6 +466,96 @@ exit:
   ret void
 }
 
+; Library functions that only read do not wait, but are not marked nosync.
+define void @loop_strlen(ptr %p, i32 %n) {
+; CHECK-LABEL: define void @loop_strlen(
+; ON: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: {{^}}loop:
+; OFF: call void @__flexfat_report_oob(
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; OFF: call void @__flexfat_report_oob(
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: {{^}}exit:
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  %v = load i8, ptr %q
+  %r = call i64 @strlen(ptr @flag)
+  store i8 1, ptr %q
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+define void @group_strlen(ptr %p, i64 %i) {
+; CHECK-LABEL: define void @group_strlen(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: load i8, ptr %q,
+; OFF: call void @__flexfat_report_oob(
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: store i8 1, ptr %q1,
+; CHECK: ret void
+  %q = getelementptr i8, ptr %p, i64 %i
+  %q1 = getelementptr i8, ptr %q, i64 1
+  %v = load i8, ptr %q
+  %r = call i64 @strlen(ptr @flag)
+  store i8 1, ptr %q1
+  ret void
+}
+
+; A function that does not access memory cannot wait.
+define void @loop_no_memory(ptr %p, i32 %n) {
+; CHECK-LABEL: define void @loop_no_memory(
+; ON: call void @__flexfat_report_oob(
+; ON: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: {{^}}loop:
+; OFF: call void @__flexfat_report_oob(
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; OFF: call void @__flexfat_report_oob(
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: {{^}}exit:
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  %v = load i8, ptr %q
+  %r = call i32 @no_memory()
+  store i8 1, ptr %q
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+define void @group_no_memory(ptr %p, i64 %i) {
+; CHECK-LABEL: define void @group_no_memory(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
+; CHECK: load i8, ptr %q,
+; OFF: call void @__flexfat_report_oob(
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: store i8 1, ptr %q1,
+; CHECK: ret void
+  %q = getelementptr i8, ptr %p, i64 %i
+  %q1 = getelementptr i8, ptr %q, i64 1
+  %v = load i8, ptr %q
+  %r = call i32 @no_memory()
+  store i8 1, ptr %q1
+  ret void
+}
+
 define void @loop_monotonic_load(ptr %p, i32 %n) {
 ; CHECK-LABEL: define void @loop_monotonic_load(
 ; ON: call void @__flexfat_report_oob(
@@ -755,6 +845,8 @@ declare void @unknown() nounwind willreturn
 declare ptr @same(ptr returned) nofree nosync nounwind willreturn memory(none)
 declare void @harmless() nofree nosync nounwind willreturn
 declare i32 @only_reads() nofree nosync nounwind willreturn memory(read)
+declare i64 @strlen(ptr) nofree nounwind willreturn memory(argmem: read)
+declare i32 @no_memory() nounwind willreturn memory(none)
 declare void @llvm.assume(i1)
 declare ptr @llvm.ptr.annotation.p0.p0(ptr, ptr, ptr, i32, ptr)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
