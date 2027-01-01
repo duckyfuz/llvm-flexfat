@@ -2,7 +2,7 @@
 ; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,WHOLE
 ; RUN: opt -passes='flexfat,flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT
 ; RUN: opt -passes='flexfat<no-loop-range-checks>,verify' -S %s | FileCheck %s --check-prefix=OFF
-; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefix=OFF
+; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT
 
 ; Accesses that step linearly through one object are checked once, before the
 ; loop. Everything else keeps its check next to the access.
@@ -45,7 +45,7 @@ exit:
 define void @stencil(ptr %p, i32 %n) {
 ; CHECK-LABEL: @stencil(
 ; POINT: %flexfat.loop.length = add i64 %flexfat.loop.travel, 3,
-; CHECK: add i64 %flexfat.root.int, 0,
+; CHECK: add i64 %flexfat.{{root.int|raw}}, 0,
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK-NOT: __flexfat_report_oob

@@ -17,11 +17,18 @@
 // RUN: diff %t.O3.expected %t.O3.actual
 // RUN: %run %t.vec.off > %t.vec.expected
 // RUN: %run %t.vec.on > %t.vec.actual
-// RUN: diff %t.vec.expected %t.vec.actual
+// RUN: %if !tbi-last-byte %{ diff %t.vec.expected %t.vec.actual %}
+// RUN: %if tbi-last-byte %{ grep -v "^down offset=[05] n=64 " %t.vec.expected > %t.vec.expected.rest %}
+// RUN: %if tbi-last-byte %{ grep -v "^down offset=[05] n=64 " %t.vec.actual > %t.vec.actual.rest %}
+// RUN: %if tbi-last-byte %{ diff %t.vec.expected.rest %t.vec.actual.rest %}
 // RUN: %run %t.whole.off > %t.whole.expected
 // RUN: %run %t.whole.on > %t.whole.actual
 // RUN: diff %t.whole.expected %t.whole.actual
 // RUN: FileCheck %s < %t.O1.actual
+//
+// The first vector of the two excluded loops starts in bounds, but overwrites the
+// generation in the last byte of the slot. Without range checks, the tag check of
+// the next vector fails by accident.
 //
 // The reported access must itself be out of bounds.
 // RUN: %clangxx_flexfat -O1 -fsanitize-flexfat-check-whole-access %s -o %t.O1.whole
