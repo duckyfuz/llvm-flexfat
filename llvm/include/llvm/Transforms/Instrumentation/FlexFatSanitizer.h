@@ -19,7 +19,8 @@ struct FlexFatSanitizerOptions {
   bool CheckWholeAccess = false;
   /// Check linear loop accesses once before the loop, and accesses of one block
   /// at constant distances once before the first. The tag is also checked once
-  /// in temporal modes if nothing can free the object in between.
+  /// in temporal modes if nothing in between can free the object, or wait for a
+  /// thread that does.
   bool LoopRangeChecks = true;
 
   bool hasTBI() const { return TBI != FlexFatTBIMode::Off; }
