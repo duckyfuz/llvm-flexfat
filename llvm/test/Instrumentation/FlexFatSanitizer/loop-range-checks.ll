@@ -13,6 +13,10 @@ target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 ; OFF-NOT: flexfat.loop
 
 declare void @may_exit()
+declare ptr @same(ptr returned) nofree nosync nounwind willreturn memory(none)
+declare ptr @llvm.ptr.annotation.p0.p0(ptr, ptr, ptr, i32, ptr)
+
+@text = private constant [1 x i8] zeroinitializer
 
 ; The load and store share one range. Its length is (n - 1) * 4 plus the
 ; checked width.
@@ -439,6 +443,54 @@ loop:
   store i8 0, ptr %q
   %next = add nsw i64 %i, 2
   %more = icmp slt i64 %next, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; Scalar evolution looks through the call, but the slot of %r is recovered from
+; %r itself. %p may point to another object, or to memory that is not managed.
+define void @returned_argument(ptr %p, i64 %offset, i32 %n) {
+; CHECK-LABEL: @returned_argument(
+; CHECK-NOT: flexfat.loop
+; CHECK: {{^}}loop:
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: load i8, ptr %x
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  %q = getelementptr i8, ptr %p, i64 %offset
+  %r = call ptr @same(ptr %q)
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %x = getelementptr i8, ptr %r, i64 %i
+  %v = load i8, ptr %x
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The same holds for an annotation, here of a different address each time.
+define void @annotated_pointer(ptr %p, i32 %n) {
+; CHECK-LABEL: @annotated_pointer(
+; CHECK-NOT: flexfat.loop
+; CHECK: {{^}}loop:
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: load i8, ptr %r
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  %r = call ptr @llvm.ptr.annotation.p0.p0(ptr %q, ptr @text, ptr @text, i32 1, ptr null)
+  %v = load i8, ptr %r
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
   br i1 %more, label %loop, label %exit
 exit:
   ret void

@@ -715,3 +715,31 @@ define i8 @returned_argument_last(ptr %p, i64 %i) {
   %ab = add i8 %a, %b
   ret i8 %ab
 }
+
+; %q always equals %p plus 4 * %i. It has a PHI for its base, but that is the
+; base of %p in every iteration.
+define void @pointer_phi(ptr %p, i32 %stop) {
+; CHECK-LABEL: define void @pointer_phi(
+; CHECK: {{^}}loop:
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: load i32, ptr %q,
+; CHECK-NOT: __flexfat_report_oob
+; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: load i32, ptr %x,
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = phi ptr [ %p, %entry ], [ %q.next, %loop ]
+  %a = load i32, ptr %q
+  %next = add nuw nsw i64 %i, 1
+  %x = getelementptr inbounds i32, ptr %p, i64 %next
+  %b = load i32, ptr %x
+  %q.next = getelementptr inbounds i32, ptr %q, i64 1
+  %ab = add i32 %a, %b
+  %more = icmp ne i32 %ab, %stop
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}

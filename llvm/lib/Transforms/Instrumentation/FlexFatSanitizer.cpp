@@ -346,6 +346,7 @@ private:
   FunctionCallee getReportOobFn();
 
   bool instrumentFunction(Function &F, FunctionAnalysisManager &FAM);
+  const SCEV *getRangeAddress(const CheckedOperand &Op, ScalarEvolution &SE);
   void planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
                       ArrayRef<CheckedOperand> Operands,
                       SmallVectorImpl<RangeCheck> &Ranges,
@@ -1550,6 +1551,23 @@ static uint64_t getCountIfTooSmall(ScalarEvolution &SE, const Loop *L,
   return (LastSafe - Starts.getUnsignedMax()).udiv(Step).getLimitedValue();
 }
 
+// The address of an access if it can take part in a range check of a loop or of
+// a group, or null.
+const SCEV *FlexFatSanitizer::getRangeAddress(const CheckedOperand &Op,
+                                              ScalarEvolution &SE) {
+  TypeSize Size = DL.getTypeStoreSize(Op.AccessTy);
+  if (Size.isScalable() || Size.getFixedValue() > MaxRangeConstant ||
+      Op.Pointer->getType()->getPointerAddressSpace() != 0 ||
+      (Options.hasTBI() && Size.isZero())) // Has no tag check.
+    return nullptr;
+  // The access may be in another slot than the address it is computed from,
+  // which may not even be managed.
+  if (isDerivedFromReturnedArgument(Op.Pointer))
+    return nullptr;
+  const SCEV *Address = SE.getSCEV(Op.Pointer);
+  return SE.getTypeSizeInBits(Address->getType()) == 64 ? Address : nullptr;
+}
+
 // Find loop accesses whose complete address range is known before the loop, and
 // expand that range in the preheader. This runs before any check is inserted,
 // while the loop analyses are still valid.
@@ -1652,16 +1670,15 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
 
     SmallVector<LoopRange, 4> Groups;
     for (const CheckedOperand &Op : Accesses) {
-      TypeSize Size = DL.getTypeStoreSize(Op.AccessTy);
-      const SCEV *Start = SE.getSCEV(Op.Pointer);
+      const SCEV *Start = getRangeAddress(Op, SE);
+      if (!Start) {
+        ++NumLoopRejectAddress;
+        continue;
+      }
       APInt Step(64, 0);
-      bool Linear = SE.getTypeSizeInBits(Start->getType()) == 64 &&
-                    Op.Pointer->getType()->getPointerAddressSpace() == 0 &&
-                    !Size.isScalable() &&
-                    Size.getFixedValue() <= MaxRangeConstant &&
-                    !(Options.hasTBI() && Size.isZero()); // Has no tag check.
+      bool Linear = true;
       if (auto *AR = dyn_cast<SCEVAddRecExpr>(Start);
-          Linear && AR && AR->getLoop() == L) {
+          AR && AR->getLoop() == L) {
         auto *StepC = dyn_cast<SCEVConstant>(AR->getStepRecurrence(SE));
         Linear = AR->isAffine() && StepC &&
                  StepC->getAPInt().abs().ule(MaxRangeConstant);
@@ -1670,10 +1687,6 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
         Start = AR->getStart();
       }
       auto *Root = dyn_cast<SCEVUnknown>(SE.getPointerBase(Start));
-      // The root may be foreign memory, which passes every check, while the
-      // slot of the access itself has been freed.
-      if (Options.hasTBI() && isDerivedFromReturnedArgument(Op.Pointer))
-        Linear = false;
       if (!Linear || !Root || !SE.isAvailableAtLoopEntry(Start, L) ||
           !Expander.isSafeToExpandAt(Start, InsertBefore)) {
         ++NumLoopRejectAddress;
@@ -1704,7 +1717,8 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
         Groups.push_back({Root->getValue(), Start, Step, {}, {}});
         Group = &Groups.back();
       }
-      Group->Bytes.add(Op, Delta, getCheckedBytes(Size));
+      Group->Bytes.add(Op, Delta,
+                       getCheckedBytes(DL.getTypeStoreSize(Op.AccessTy)));
       // Operands are in function order, which can differ. Members execute in
       // every iteration, so one of any two dominates the other.
       if (Group->Members.empty() ||
@@ -1801,14 +1815,10 @@ FlexFatSanitizer::planAccessGroups(Function &F, FunctionAnalysisManager &FAM,
           [&](const Instruction &I) { return mayEndLifetime(I, TLI); });
     Previous = Op.Inst;
 
-    TypeSize Size = DL.getTypeStoreSize(Op.AccessTy);
-    if (Size.isScalable() || Size.getFixedValue() > MaxRangeConstant ||
-        Op.Pointer->getType()->getPointerAddressSpace() != 0 ||
-        (Options.hasTBI() && Size.isZero()) || // Has no tag check.
-        isDefinitelyNonFlexFat(Op.Pointer))
+    if (isDefinitelyNonFlexFat(Op.Pointer))
       continue;
-    const SCEV *Start = SE.getSCEV(Op.Pointer);
-    if (SE.getTypeSizeInBits(Start->getType()) != 64)
+    const SCEV *Start = getRangeAddress(Op, SE);
+    if (!Start)
       continue;
 
     // An equal pointer base is part of a constant difference.
@@ -1833,50 +1843,41 @@ FlexFatSanitizer::planAccessGroups(Function &F, FunctionAnalysisManager &FAM,
   return Groups;
 }
 
-// Emit one check before the first of the members that share a companion base,
-// and add those members to Covered. Members that need no check take no part,
-// and a lone one keeps its own.
-//
-// Scalar evolution looks through calls that return an argument, for example,
-// but the slot of such a result is recovered from the result itself. Members at
-// constant distances can therefore have different bases.
+// Emit one check before the first member and add the members to Covered. Those
+// that need no check take no part, and a lone one keeps its own.
 bool FlexFatSanitizer::emitAccessGroupChecks(
     const AccessGroup &Group, SmallPtrSetImpl<Instruction *> &Covered) {
   if (Group.Members.size() < 2)
     return false;
-  MapVector<Value *, SmallVector<AccessGroup::Member, 4>> MembersByBase;
+  SmallVector<AccessGroup::Member, 4> Members;
   for (const AccessGroup::Member &M : Group.Members) {
     TypeSize Size = DL.getTypeStoreSize(M.Access.AccessTy);
-    BoundsRecord PtrBounds = getBounds(M.Access.Pointer);
-    if (!isStaticallyInBounds(PtrBounds, getCheckedSize(Size), M.Access.Kind))
-      MembersByBase[PtrBounds.CompanionBase].push_back(M);
+    if (!isStaticallyInBounds(getBounds(M.Access.Pointer), getCheckedSize(Size),
+                              M.Access.Kind))
+      Members.push_back(M);
   }
+  if (Members.size() < 2)
+    return false;
 
-  bool Modified = false;
   auto Const = [&](int64_t V) { return ConstantInt::getSigned(IntptrTy, V); };
-  for (const auto &[Base, Members] : MembersByBase) {
-    if (Members.size() < 2)
-      continue;
-    AccessRange Bytes;
-    SmallVector<CheckedOperand, 4> Accesses;
-    const AccessGroup::Member &First = Members.front();
-    for (const AccessGroup::Member &M : Members) {
-      TypeSize Size = DL.getTypeStoreSize(M.Access.AccessTy);
-      Bytes.add(M.Access, M.Offset - First.Offset, getCheckedBytes(Size));
-      Accesses.push_back(M.Access);
-      Covered.insert(M.Access.Inst);
-    }
-    bool CheckTagOnce =
-        Options.hasTBI() && First.Blockers == Members.back().Blockers;
-    emitRangeCheck({First.Access.Pointer, Const(Bytes.Low),
-                    Const(Bytes.End - Bytes.Low), Const(Bytes.Last),
-                    First.Access.Inst, Bytes.LowAccess, Bytes.LastAccess,
-                    Accesses, CheckTagOnce ? Const(0) : nullptr});
-    ++NumGroupChecks;
-    NumGroupAccessesCovered += Members.size();
-    Modified = true;
+  AccessRange Bytes;
+  SmallVector<CheckedOperand, 4> Accesses;
+  const AccessGroup::Member &First = Members.front();
+  for (const AccessGroup::Member &M : Members) {
+    TypeSize Size = DL.getTypeStoreSize(M.Access.AccessTy);
+    Bytes.add(M.Access, M.Offset - First.Offset, getCheckedBytes(Size));
+    Accesses.push_back(M.Access);
+    Covered.insert(M.Access.Inst);
   }
-  return Modified;
+  bool CheckTagOnce =
+      Options.hasTBI() && First.Blockers == Members.back().Blockers;
+  emitRangeCheck({First.Access.Pointer, Const(Bytes.Low),
+                  Const(Bytes.End - Bytes.Low), Const(Bytes.Last),
+                  First.Access.Inst, Bytes.LowAccess, Bytes.LastAccess,
+                  Accesses, CheckTagOnce ? Const(0) : nullptr});
+  ++NumGroupChecks;
+  NumGroupAccessesCovered += Members.size();
+  return true;
 }
 
 void FlexFatSanitizer::emitRangeCheck(const RangeCheck &Range) {
