@@ -1,5 +1,5 @@
-; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK --implicit-check-not='call void @__flexfat_report_'
-; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --check-prefixes=CHECK --implicit-check-not='call void @__flexfat_report_'
+; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --implicit-check-not='call void @__flexfat_report_'
+; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --implicit-check-not='call void @__flexfat_report_'
 ; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,TAG --implicit-check-not='call void @__flexfat_report_'
 
 ; A check for several accesses blames one of the two ends of its range. The

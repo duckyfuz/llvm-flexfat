@@ -657,13 +657,11 @@ declare void @may_free() nosync nounwind willreturn
 declare void @may_not_return()
 declare i32 @__gxx_personality_v0(...)
 declare void @unknown() nounwind willreturn
-declare ptr @same(ptr returned) nofree nosync nounwind willreturn memory(none)
 declare void @harmless() nofree nosync nounwind willreturn
 declare i32 @only_reads() nofree nosync nounwind willreturn memory(read)
 declare i64 @strlen(ptr) nofree nounwind willreturn memory(argmem: read)
 declare i32 @no_memory() nounwind willreturn memory(none)
 declare void @llvm.assume(i1)
-declare ptr @llvm.ptr.annotation.p0.p0(ptr, ptr, ptr, i32, ptr)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)

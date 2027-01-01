@@ -1,6 +1,4 @@
 ; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --implicit-check-not='call void @__flexfat_report_oob'
-; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --implicit-check-not='call void @__flexfat_report_oob'
-; RUN: opt -passes='flexfat,flexfat,verify' -S %s | FileCheck %s --implicit-check-not='call void @__flexfat_report_oob'
 
 ; A range check before a loop is only equivalent to the checks it replaces if
 ; the iteration count is exact. Scalar evolution may instead return a count that

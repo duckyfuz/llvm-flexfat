@@ -1,11 +1,14 @@
 #include <assert.h>
 #include <initializer_list>
 #include <malloc.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 extern "C" {
 uintptr_t __flexfat_get_base(uintptr_t);
@@ -38,4 +41,40 @@ inline char *allocate(size_t size) {
   char *p = opaque((char *)malloc(opaque(size)));
   assert(p);
   return p;
+}
+
+const int SegfaultStatus = 42;
+struct ChildResult {
+  int status;
+  char errors[8192]; // Its standard error output.
+};
+
+// Runs a function that may report an error, crash, or never return.
+template <typename Function> ChildResult runInChild(Function function) {
+  ChildResult result = {};
+  int fds[2];
+  fflush(stdout);
+  if (pipe(fds))
+    abort();
+  pid_t child = fork();
+  if (!child) {
+    dup2(fds[1], 2);
+    close(fds[0]);
+    close(fds[1]);
+    // Exit at once: a core dump of the allocator's regions takes seconds.
+    signal(SIGSEGV, [](int) { _exit(SegfaultStatus); });
+    signal(SIGBUS, [](int) { _exit(SegfaultStatus); });
+    alarm(20);
+    function();
+    _exit(0);
+  }
+  close(fds[1]);
+  char *end = result.errors;
+  for (ssize_t n;
+       (n = read(fds[0], end,
+                 result.errors + sizeof(result.errors) - 1 - end)) > 0;)
+    end += n;
+  close(fds[0]);
+  waitpid(child, &result.status, 0);
+  return result;
 }

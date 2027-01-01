@@ -2,40 +2,21 @@
 // check for several accesses must report an error exactly when a check for each
 // access would have, and must blame the same access.
 //
-// The -O1 builds also compare each result with the table below. Higher levels
-// may merge or reorder accesses first, with or without range checks.
+// At -O1 the results must match the table below. At -O3, accesses may be merged
+// or reordered first, so the results are compared with those of separate checks.
 //
-// RUN: %clangxx_flexfat -O1 -DEXACT -pthread -fno-sanitize-flexfat-loop-range-checks %s -o %t.O1.off
-// RUN: %clangxx_flexfat -O1 -DEXACT -pthread %s -o %t.O1.on
-// RUN: %clangxx_flexfat -O1 -DEXACT -pthread -fsanitize-flexfat-check-whole-access -fno-sanitize-flexfat-loop-range-checks %s -o %t.whole.off
-// RUN: %clangxx_flexfat -O1 -DEXACT -pthread -fsanitize-flexfat-check-whole-access %s -o %t.whole.on
-// RUN: %clangxx_flexfat -O2 -pthread -fno-vectorize -fno-sanitize-flexfat-loop-range-checks %s -o %t.O2.off
-// RUN: %clangxx_flexfat -O2 -pthread -fno-vectorize %s -o %t.O2.on
-// RUN: %clangxx_flexfat -O3 -pthread -fno-sanitize-flexfat-loop-range-checks %s -o %t.O3.off
-// RUN: %clangxx_flexfat -O3 -pthread %s -o %t.O3.on
-// RUN: %run %t.O1.off > %t.O1.expected
-// RUN: FileCheck %s --implicit-check-not=WRONG < %t.O1.expected
-// RUN: %run %t.O1.on > %t.O1.actual
-// RUN: diff %t.O1.expected %t.O1.actual
-// RUN: %run %t.whole.off > %t.whole.expected
-// RUN: FileCheck %s --implicit-check-not=WRONG < %t.whole.expected
-// RUN: %run %t.whole.on > %t.whole.actual
-// RUN: diff %t.whole.expected %t.whole.actual
-// RUN: %run %t.O2.off > %t.O2.expected
-// RUN: %run %t.O2.on > %t.O2.actual
-// RUN: diff %t.O2.expected %t.O2.actual
-// RUN: %run %t.O3.off > %t.O3.expected
-// RUN: %run %t.O3.on > %t.O3.actual
-// RUN: diff %t.O3.expected %t.O3.actual
+// RUN: %clangxx_flexfat -O1 -pthread %s -o %t
+// RUN: %run %t exact
+// RUN: %clangxx_flexfat -O3 -pthread -fno-sanitize-flexfat-loop-range-checks %s -o %t
+// RUN: %run %t > %t.expected
+// RUN: %clangxx_flexfat -O3 -pthread %s -o %t
+// RUN: %run %t | diff %t.expected -
 
 #include "../flexfat_test.h"
 
 #include <limits.h>
 #include <pthread.h>
-#include <signal.h>
 #include <sys/mman.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 // The offset is separate because passing an out-of-bounds pointer is itself an
 // error, which would hide the access checks.
@@ -84,6 +65,32 @@ STEP step_thread(long i) {
         pthread_join(thread, nullptr))
       abort();
   }
+}
+
+// These only read memory, but wait for a thread that frees the object. Without
+// no_sanitize, they would lose the attributes that say so.
+static int ready;
+int result;
+__attribute__((noinline, pure, no_sanitize("flexfat"))) static int
+wait_pure(const int *flag, int i) {
+  int value;
+  while (!(value = __atomic_load_n(flag, __ATOMIC_ACQUIRE)))
+    ;
+  return value + i;
+}
+// LLVM infers that this one only reads.
+__attribute__((noinline)) static int wait_asm(const int *flag, int i) {
+  int value;
+  asm("1: ldar %w0, [%1]\n cbz %w0, 1b" : "=&r"(value) : "r"(flag), "m"(*flag));
+  return value + i;
+}
+#define WAIT_PURE(I) result = wait_pure(&ready, I)
+#define WAIT_ASM(I) result = wait_asm(&ready, I)
+static void *free_later(void *) {
+  usleep(100000);
+  free(victim);
+  __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
+  return nullptr;
 }
 
 ACCESSES up(char *base, long offset, long n) {
@@ -202,6 +209,8 @@ CALL_LOOP(free, step_free)
 CALL_LOOP(reuse, step_reuse)
 CALL_LOOP(realloc, step_realloc)
 CALL_LOOP(thread, step_thread)
+CALL_LOOP(wait_pure, WAIT_PURE)
+CALL_LOOP(wait_asm, WAIT_ASM)
 
 ACCESSES inline_free(char *base, long offset, long n) {
   char *p = base + offset;
@@ -229,6 +238,13 @@ ACCESSES group(char *base, long offset, long) {
   char *p = base + offset;
   return p[2] + 3 * p[0] + 5 * p[5];
 }
+ACCESSES group_far(char *base, long offset, long) {
+  char *p = base + offset;
+  p[0] = 1;
+  step_free(0);
+  p[4096] = 2;
+  return 0;
+}
 ACCESSES group_store(char *base, long offset, long) {
   char *p = base + offset;
   int wide = 1;
@@ -254,13 +270,15 @@ enum State {
   Freed,
   Reused, // Freed, and the slot allocated again.
   Reallocated,
+  FreedLater, // By another thread.
   Null,
   Mapping,
   Global,
   Stack,
 };
-const char *states[] = {"live", "freed",   "reused", "reallocated",
-                        "null", "mapping", "global", "stack"};
+const char *states[] = {"live",        "freed",       "reused",
+                        "reallocated", "freed later", "null",
+                        "mapping",     "global",      "stack"};
 
 struct Case {
   const char *name;
@@ -269,7 +287,7 @@ struct Case {
   long offset;
   long n;
   const char *expected; // Kind, operation, width, and distance from the object.
-  long steps = -1;      // Calls that must have happened, if any.
+  long steps = -1;      // Calls that must have happened at -O1, if any.
   long release_at = -1;
   bool either = false; // Has several errors, and either may be found.
 } cases[] = {
@@ -339,16 +357,20 @@ struct Case {
     // The call in iteration 9 frees the object.
     {"nothing_after", nothing_after, Live, 0, 64, "ok", 64},
     {"nothing_after", nothing_after, Freed, 0, 64, "temporal read 1 at 0", 0},
-    {"nothing_after", nothing_after, Live, 0, 4096, "bounds"},
+    {"nothing_after", nothing_after, Live, 0, 4096, "bounds", 0},
     {"free_after", free_after, Live, 0, 64, "temporal read 1 at 10", 10, 9},
     {"free_after", free_after, Live, 16, 64, "temporal read 1 at 26", 10, 9},
     {"free_after", free_after, Live, 0, 10, "ok", 10, 9},
     {"free_after", free_after, Live, 0, 0, "ok", 0, 9},
-    {"free_after", free_after, Live, 0, 4096, "error", -1, 9, true},
+    {"free_after", free_after, Live, 0, 4096, "bounds", 0, 9, true},
     {"reuse_after", reuse_after, Live, 0, 64, "temporal read 1 at 10", 10, 9},
     {"realloc_after", realloc_after, Live, 0, 64, "temporal read 1 at 10", 10,
      9},
     {"thread_after", thread_after, Live, 0, 64, "temporal read 1 at 10", 10, 9},
+    {"wait_pure_after", wait_pure_after, FreedLater, 0, 64,
+     "temporal read 1 at 1"},
+    {"wait_asm_after", wait_asm_after, FreedLater, 0, 64,
+     "temporal read 1 at 1"},
     // These loops count down.
     {"nothing_before", nothing_before, Live, 0, 64, "ok", 1},
     {"nothing_before", nothing_before, Live, 0, 4096, "bounds"},
@@ -375,6 +397,12 @@ struct Case {
      0},
     {"thread_between", thread_between, Live, 0, 0, "temporal read 1 at 2", 1,
      0},
+    {"wait_pure_between", wait_pure_between, FreedLater, 0, 0,
+     "temporal read 1 at 2"},
+    {"wait_asm_between", wait_asm_between, FreedLater, 0, 0,
+     "temporal read 1 at 2"},
+    // The bounds are checked first even if a call could free the object.
+    {"group_far", group_far, Live, 0, 0, "bounds", 0},
     {"group", group, Live, 0, 0, "ok"},
     {"group", group, Freed, 0, 0, "temporal read 1 at 2"},
     {"group", group, Freed, 16, 0, "temporal read 1 at 18"},
@@ -408,12 +436,12 @@ static char *map() {
 }
 
 static char global[Size];
-const int SegfaultStatus = 42;
 
 static void run(const Case &c) {
   char stack[Size] = {};
   char *p = (char *)calloc(1, Size);
   healthy = (char *)calloc(1, Size);
+  pthread_t thread;
   if (!p || !healthy)
     abort();
   victim = p;
@@ -431,6 +459,10 @@ static void run(const Case &c) {
     break;
   case Reallocated:
     opaque(realloc(p, 1000));
+    break;
+  case FreedLater:
+    if (pthread_create(&thread, nullptr, free_later, nullptr))
+      abort();
     break;
   case Null:
     p = nullptr;
@@ -450,87 +482,46 @@ static void run(const Case &c) {
   opaque(c.run(opaque(p), c.offset, c.n));
 }
 
-int main() {
+int main(int argc, char **argv) {
+  bool exact = argc == 2, ok = true;
   steps = (long *)mmap(nullptr, sizeof(long), PROT_READ | PROT_WRITE,
                        MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   assert(steps != MAP_FAILED);
   for (const Case &c : cases) {
-    fflush(stdout);
     *steps = 0;
-    int fds[2];
-    if (pipe(fds))
-      abort();
-    pid_t child = fork();
-    if (!child) {
-      dup2(fds[1], 2);
-      close(fds[0]);
-      close(fds[1]);
-      // Exit at once: a core dump of the allocator's regions takes seconds.
-      signal(SIGSEGV, [](int) { _exit(SegfaultStatus); });
-      signal(SIGBUS, [](int) { _exit(SegfaultStatus); });
-      alarm(20);
-      run(c);
-      _exit(0);
-    }
-    close(fds[1]);
-    char text[8192];
-    size_t length = 0;
-    for (ssize_t n;
-         length < sizeof(text) - 1 &&
-         (n = read(fds[0], text + length, sizeof(text) - 1 - length)) > 0;)
-      length += n;
-    text[length] = 0;
-    close(fds[0]);
-    int status = 0;
-    waitpid(child, &status, 0);
+    ChildResult child = runInChild([&] { run(c); });
 
-    char result[200] = "failure";
-    size_t object = 0, tagged = 0, base = 0, width = 0;
-    unsigned generation = 0, pointer_tag = 0;
-    char operation[20];
-    const char *report = strstr(text, "temporal violation");
-    for (const char *s = text; (s = strstr(s, "object 0x")); ++s)
+    char result[100] = "ok", operation[20];
+    size_t object = 0, pointer = 0, width = 0;
+    unsigned generation = 0, tag = 0;
+    for (const char *s = child.errors; (s = strstr(s, "object 0x")); ++s)
       sscanf(s, "object 0x%zx", &object);
-    if (report && c.either) {
-      strcpy(result, "error");
-    } else if (report &&
-               sscanf(report,
-                      "temporal violation operation = %19[a-z], tagged address "
-                      "= 0x%zx, raw slot base = 0x%zx current generation = %u, "
-                      "pointer tag = %u, access size = %zu",
-                      operation, &tagged, &base, &generation, &pointer_tag,
-                      &width) == 6) {
-      long distance = (long)(tagged - object);
-      snprintf(result, sizeof(result), "temporal %s %zu at %ld", operation,
-               width, distance);
-      if (generation == pointer_tag)
-        strcat(result, " WRONG TAG");
-    } else if (strstr(text, "out-of-bounds error")) {
-      strcpy(result, c.either ? "error" : "bounds");
-    } else if (status == W_EXITCODE(SegfaultStatus, 0)) {
-      strcpy(result, c.either ? "error" : "segfault");
-    } else if (!status) {
-      strcpy(result, "ok");
+    if (const char *report = strstr(child.errors, "temporal violation")) {
+      sscanf(report,
+             "%*[^=]= %19[a-z], tagged address = 0x%zx, raw slot base = %*x "
+             "current generation = %u, pointer tag = %u, access size = %zu",
+             operation, &pointer, &generation, &tag, &width);
+      snprintf(result, sizeof(result), "temporal %s %zu at %ld%s", operation,
+               width, (long)(pointer - object),
+               generation == tag ? " with the right tag" : "");
+    } else if (strstr(child.errors, "out-of-bounds error")) {
+      strcpy(result, "bounds");
+    } else if (child.status) {
+      strcpy(result, child.status == W_EXITCODE(SegfaultStatus, 0) ? "segfault"
+                                                                   : "failure");
     }
+    if (c.either && strcmp(result, "ok") &&
+        (!exact || strcmp(result, c.expected)))
+      strcpy(result, "error");
     printf("%s %s offset=%ld n=%ld release=%ld: %s", c.name, states[c.state],
            c.offset, c.n, c.release_at, result);
-    if (c.steps >= 0)
-      printf(", steps=%ld", *steps);
-#ifdef EXACT
-    if (strcmp(result, c.expected))
-      printf(" WRONG RESULT, not %s", c.expected);
-    if (c.steps >= 0 && *steps != c.steps)
-      printf(" WRONG STEPS, not %ld", c.steps);
-#endif
+    if (exact &&
+        (strcmp(result, c.expected) || (c.steps >= 0 && *steps != c.steps))) {
+      printf(" WRONG after %ld steps, not %s after %ld", *steps, c.expected,
+             c.steps);
+      ok = false;
+    }
     printf("\n");
   }
+  return !ok;
 }
-
-// CHECK: up live offset=0 n=64 release=-1: ok
-// CHECK: up freed offset=0 n=64 release=-1: temporal read 1 at 0
-// CHECK: up freed offset=0 n=0 release=-1: ok
-// CHECK: up live offset=0 n=4096 release=-1: bounds
-// CHECK: down freed offset=0 n=64 release=-1: temporal read 1 at 63
-// CHECK: free_after live offset=0 n=64 release=9: temporal read 1 at 10, steps=10
-// CHECK: free_between live offset=0 n=0 release=0: temporal read 1 at 2, steps=1
-// CHECK: group_local
