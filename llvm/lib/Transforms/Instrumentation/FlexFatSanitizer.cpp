@@ -827,16 +827,17 @@ Value *FlexFatSanitizer::castBase(Value *Base, Type *Ty, Instruction *Def) {
 }
 
 BoundsRecord FlexFatSanitizer::analyzeBounds(Value *Ptr) {
-  if (isDefinitelyNonFlexFat(Ptr))
-    return {Ptr, nullptr, BaseKind::NonFlexFat, UINT64_MAX};
-
   if (auto *GEP = dyn_cast<GEPOperator>(Ptr)) {
     BoundsRecord Result = analyzeBounds(GEP->getPointerOperand());
-    advanceStaticBound(Result.StaticUpperBound, GEP);
+    if (Result.Kind != BaseKind::NonFlexFat)
+      advanceStaticBound(Result.StaticUpperBound, GEP);
     return Result;
   }
   if (isa<BitCastOperator, AddrSpaceCastOperator, FreezeInst>(Ptr))
     return analyzeBounds(cast<User>(Ptr)->getOperand(0));
+  // This walks up to all sources, so only do it at the end of a chain.
+  if (isDefinitelyNonFlexFat(Ptr))
+    return {Ptr, nullptr, BaseKind::NonFlexFat, UINT64_MAX};
   if (getAllocationKind(Ptr) != AllocationKind::None)
     return {Ptr, Ptr, BaseKind::StaticKnown, getAllocationUpperBound(Ptr)};
   return {Ptr, Ptr, BaseKind::Dynamic, 0};
@@ -884,7 +885,15 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
     Result.CheckedPointer = Ptr;
     Result.CompanionBase =
         castBase(Result.CompanionBase, Cast->getType(), Cast);
-  } else if (auto *Select = dyn_cast<SelectInst>(Ptr)) {
+  } else if (auto *Select = dyn_cast<SelectInst>(Ptr);
+             Select && isa<ConstantInt>(Select->getCondition())) {
+    // Scalar evolution looks through this as well, and range checks need both
+    // to agree on the slot.
+    Result = getBounds(cast<ConstantInt>(Select->getCondition())->isOne()
+                           ? Select->getTrueValue()
+                           : Select->getFalseValue());
+    Result.CheckedPointer = Ptr;
+  } else if (Select) {
     BoundsRecord TrueInfo = analyzeBounds(Select->getTrueValue());
     BoundsRecord FalseInfo = analyzeBounds(Select->getFalseValue());
     std::optional<uint64_t> StaticUpperBound =

@@ -553,6 +553,26 @@ define i8 @returned_argument(ptr %p, i64 %i) {
   ret i8 %abc
 }
 
+; Scalar evolution knows which pointer is selected. The slot must be that of the
+; same pointer, or the store through %t would be checked against the slot of %s.
+define void @constant_select(ptr %p, ptr %other) {
+; CHECK-LABEL: define void @constant_select(
+; CHECK: %flexfat.root.int = ptrtoint ptr %p to i64
+; CHECK-NOT: %flexfat.root.int{{[0-9]+}} =
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; ON: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: store i8 1, ptr %s
+; OFF: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: store i8 1, ptr %t
+; CHECK: ret void
+  %e = getelementptr i8, ptr %p, i64 64
+  %s = select i1 true, ptr %e, ptr %other
+  store i8 1, ptr %s
+  %t = getelementptr i8, ptr %p, i64 72
+  store i8 1, ptr %t
+  ret void
+}
+
 ; %q always equals %p plus 4 * %i. It has a PHI for its base, but that is the
 ; base of %p in every iteration.
 define void @pointer_phi(ptr %p, i32 %stop) {
