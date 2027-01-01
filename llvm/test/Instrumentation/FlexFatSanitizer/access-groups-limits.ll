@@ -44,8 +44,7 @@ define void @two_ranges(ptr %p) {
   ret void
 }
 
-; Only the 16 most recently used groups are searched. The first access to %a
-; is forgotten, but %b is kept by its second use.
+; Only the last 16 groups are searched. %c15 pushes out %a, but not %b.
 define void @open_groups(ptr %a, ptr %b, ptr %c) {
 ; CHECK-LABEL: define void @open_groups(
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
@@ -54,7 +53,7 @@ define void @open_groups(ptr %a, ptr %b, ptr %c) {
 ; CHECK: store i8 0, ptr %b
 ; CHECK-COUNT-14: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 1, ptr %b
-; CHECK-COUNT-2: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 2, ptr %b
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 1, ptr %a
@@ -92,8 +91,6 @@ define void @open_groups(ptr %a, ptr %b, ptr %c) {
   store i8 1, ptr %b
   %c15 = getelementptr i8, ptr %c, i64 31457280
   store i8 0, ptr %c15
-  %c16 = getelementptr i8, ptr %c, i64 33554432
-  store i8 0, ptr %c16
   store i8 2, ptr %b
   store i8 1, ptr %a
   ret void

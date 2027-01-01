@@ -13,6 +13,7 @@ target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 ; OFF-NOT: flexfat.loop
 
 declare void @may_exit()
+declare ptr @malloc(i64)
 declare ptr @same(ptr returned) nofree nosync nounwind willreturn memory(none)
 declare ptr @llvm.ptr.annotation.p0.p0(ptr, ptr, ptr, i32, ptr)
 
@@ -491,6 +492,24 @@ loop:
   %v = load i8, ptr %r
   %next = add nuw i64 %i, 1
   %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The size of the object is known, so the access needs no check.
+define void @known_size(i32 %n) {
+; CHECK-LABEL: @known_size(
+; CHECK-NOT: call void @__flexfat_report_oob
+; CHECK: ret void
+entry:
+  %p = call ptr @malloc(i64 16)
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %next, %loop ]
+  %v = load volatile i8, ptr %p
+  %next = add nuw i32 %i, 1
+  %more = icmp ult i32 %next, %n
   br i1 %more, label %loop, label %exit
 exit:
   ret void

@@ -865,3 +865,29 @@ declare void @llvm.lifetime.end.p0(ptr)
 !5 = !DILocalVariable(name: "i", scope: !4, file: !1, line: 2, type: !7)
 !6 = !DILocation(line: 2, column: 3, scope: !4)
 !7 = !DIBasicType(name: "long", size: 64, encoding: DW_ATE_signed)
+
+; The attributes of a callee still count after it has been instrumented itself.
+define internal void @instrumented_callee(ptr %p) nofree nosync nounwind willreturn {
+; CHECK-LABEL: define internal void @instrumented_callee(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: ret void
+  store i8 1, ptr %p
+  ret void
+}
+define void @group_instrumented_callee(ptr %p, ptr %other) {
+; CHECK-LABEL: define void @group_instrumented_callee(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: store i8 1, ptr %p
+; CHECK: call void @instrumented_callee(
+; OFF: call void @__flexfat_report_oob(
+; OFF: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
+; CHECK: store i8 1, ptr %q
+; CHECK: ret void
+  store i8 1, ptr %p
+  call void @instrumented_callee(ptr %other)
+  %q = getelementptr i8, ptr %p, i64 8
+  store i8 1, ptr %q
+  ret void
+}
