@@ -9,7 +9,7 @@ target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 
 define void @fill(ptr %p, i64 %n) !dbg !4 {
 ; CHECK-LABEL: define void @fill(
-; CHECK: call void @__flexfat_report_oob({{.*}}), !dbg [[FILL:![0-9]+]]
+; CHECK: call void @__flexfat_report_oob({{.*}}){{( #[0-9]+)?}}, !dbg [[FILL:![0-9]+]]
 ; CHECK: ret void
 entry:
   br label %loop, !dbg !5
@@ -26,7 +26,7 @@ exit:
 
 define void @inlined(ptr %p, i64 %n) !dbg !8 {
 ; CHECK-LABEL: define void @inlined(
-; CHECK: call void @__flexfat_report_oob({{.*}}), !dbg [[INLINED:![0-9]+]]
+; CHECK: call void @__flexfat_report_oob({{.*}}){{( #[0-9]+)?}}, !dbg [[INLINED:![0-9]+]]
 ; CHECK: ret void
 entry:
   store i32 0, ptr %p, !dbg !9, !nosanitize !13

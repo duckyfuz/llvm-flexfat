@@ -56,6 +56,15 @@ using namespace llvm::PatternMatch;
 STATISTIC(NumLoopRangeChecks, "Number of range checks emitted before loops");
 STATISTIC(NumLoopAccessesCovered,
           "Number of loop accesses covered by a range check");
+STATISTIC(NumGroupChecks, "Number of range checks emitted for access groups");
+STATISTIC(NumGroupAccessesCovered,
+          "Number of accesses covered by an access group's range check");
+STATISTIC(NumRangeTagChecks, "Number of tag checks emitted with a range check");
+STATISTIC(NumTagAccessesCovered,
+          "Number of accesses covered by a range check's tag check");
+STATISTIC(NumTagAccessesBlocked,
+          "Number of accesses in a range check that keep their tag check: "
+          "the object may be freed in between");
 STATISTIC(NumLoopRejectNested,
           "Number of loop accesses kept: loop is not innermost");
 STATISTIC(NumLoopRejectShape,
@@ -72,6 +81,10 @@ STATISTIC(NumLoopRejectAddress,
           "Number of loop accesses kept: address is not linear");
 
 namespace {
+
+/// Largest distance, stride and access width used in range checks. It keeps
+/// every constant well inside 64 bits.
+constexpr uint64_t MaxRangeConstant = 1ULL << 20;
 
 static bool shouldInstrumentFunction(const Function &F) {
   return !F.isDeclaration() && !F.empty() &&
@@ -120,22 +133,53 @@ struct CheckedOperand {
   Value *Length = nullptr;
 };
 
-/// Accesses of one loop that step through one object together. Offsets are
-/// relative to the first member's address.
+/// The bytes that several accesses cover together, relative to the address of
+/// the first access added.
+struct AccessRange {
+  int64_t Low = 0;                // Lowest access start.
+  int64_t Last = 0;               // Start of the access that ends last.
+  int64_t End = 0;                // End of the highest checked byte.
+  CheckedOperand LowAccess = {};  // The access at Low.
+  CheckedOperand LastAccess = {}; // The access at Last.
+
+  void add(const CheckedOperand &Access, int64_t Start, int64_t Width) {
+    if (!End || Start < Low) {
+      Low = Start;
+      LowAccess = Access;
+    }
+    if (Start + Width > End) {
+      Last = Start;
+      End = Start + Width;
+      LastAccess = Access;
+    }
+  }
+};
+
+/// Accesses of one loop that step through one object together.
 struct LoopRange {
   Value *Root;
   const SCEV *Start;
   APInt Step;
-  int64_t Low = 0;  // Lowest access start.
-  int64_t Last = 0; // Start of the access that ends last.
-  int64_t End = 0;  // End of the highest checked byte.
-  CheckedOperand LowAccess;  // The access at Low.
-  CheckedOperand LastAccess; // The access at Last.
-  SmallVector<Instruction *, 4> Members;
+  AccessRange Bytes;
+  SmallVector<CheckedOperand, 4> Members; // The first one executed is in front.
+  int64_t FirstOffset = 0;                // Its distance from Start.
 };
 
-/// A LoopRange whose operands have been expanded in the loop's preheader.
-struct ExpandedLoopRange {
+/// Accesses of one basic block that all execute once the first one is reached,
+/// at constant distances from its address.
+struct AccessGroup {
+  struct Member {
+    CheckedOperand Access;
+    int64_t Offset;
+    /// Instructions before the access that may end a lifetime.
+    unsigned Blockers;
+  };
+  const SCEV *Start;
+  SmallVector<Member, 4> Members;
+};
+
+/// The operands of one check for several accesses.
+struct RangeCheck {
   Value *Root;
   Value *Offset; // Lowest access start, relative to Root.
   Value *Length; // Bytes from there to the end of the highest checked byte.
@@ -143,6 +187,10 @@ struct ExpandedLoopRange {
   Instruction *InsertBefore;
   CheckedOperand LowAccess;
   CheckedOperand LastAccess;
+  SmallVector<CheckedOperand, 4> Members; // The first one executed is in front.
+  // Address of the first access executed, relative to Root, if one tag check is
+  // enough for all members. Otherwise each member keeps its own.
+  Value *First = nullptr;
 };
 
 // Immutable address geometry only. A generation observation must never be
@@ -187,6 +235,43 @@ static bool isDefinitelyNonFlexFat(Value *Ptr) {
   return !anyPointerSource(Ptr, [](Value *V) {
     return !isa<AllocaInst, Constant>(V);
   });
+}
+
+/// Whether Ptr is derived from a call that returns one of its arguments, or
+/// from an annotation. Scalar evolution looks through such a call, but the slot
+/// is recovered from its result.
+static bool isDerivedFromReturnedArgument(Value *Ptr) {
+  return anyPointerSource(Ptr, [](Value *V) {
+    auto *CB = dyn_cast<CallBase>(V);
+    return CB && (CB->getReturnedArgOperand() ||
+                  CB->getIntrinsicID() == Intrinsic::ptr_annotation);
+  });
+}
+
+/// Whether I may free an object, or synchronize with a thread that does. The
+/// tag of an object cannot change without such an instruction.
+static bool mayEndLifetime(const Instruction &I, const TargetLibraryInfo &TLI) {
+  if (auto *CB = dyn_cast<CallBase>(&I)) {
+    if (!isa<CallInst>(CB) || CB->isInlineAsm())
+      return true;
+    if (isa<AnyMemIntrinsic>(CB) || CB->doesNotAccessMemory())
+      return false;
+    if (CB->hasFnAttr(Attribute::NoSync))
+      return !CB->onlyReadsMemory() && !CB->hasFnAttr(Attribute::NoFree);
+    // A function that only reads can still wait for another thread. Library
+    // functions do not, but are not marked nosync.
+    LibFunc LF;
+    return !CB->onlyReadsMemory() || !TLI.getLibFunc(*CB, LF);
+  }
+  if (auto *LI = dyn_cast<LoadInst>(&I))
+    return isStrongerThanMonotonic(LI->getOrdering());
+  if (auto *SI = dyn_cast<StoreInst>(&I))
+    return isStrongerThanMonotonic(SI->getOrdering());
+  if (auto *RMW = dyn_cast<AtomicRMWInst>(&I))
+    return isStrongerThanMonotonic(RMW->getOrdering());
+  if (auto *CmpXchg = dyn_cast<AtomicCmpXchgInst>(&I))
+    return isStrongerThanMonotonic(CmpXchg->getMergedOrdering());
+  return isa<FenceInst>(I);
 }
 
 enum class AllocationKind { None, Direct, Interior };
@@ -263,12 +348,30 @@ private:
   bool instrumentFunction(Function &F, FunctionAnalysisManager &FAM);
   void planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
                       ArrayRef<CheckedOperand> Operands,
-                      SmallVectorImpl<ExpandedLoopRange> &Ranges,
+                      SmallVectorImpl<RangeCheck> &Ranges,
                       SmallPtrSetImpl<Instruction *> &Covered);
-  void emitLoopRangeCheck(const ExpandedLoopRange &Range);
+  SmallVector<AccessGroup, 0>
+  planAccessGroups(Function &F, FunctionAnalysisManager &FAM,
+                   ArrayRef<CheckedOperand> Operands);
+  bool emitAccessGroupChecks(const AccessGroup &Group,
+                             SmallPtrSetImpl<Instruction *> &Covered);
+  void emitRangeCheck(const RangeCheck &Range);
+  /// The width to check, or zero to check only the start address.
+  uint64_t getCheckedSize(TypeSize AccessSize) const {
+    return Options.CheckWholeAccess ? AccessSize.getFixedValue() : 0;
+  }
+  /// The bytes that a range check must cover for an access of this width.
+  int64_t getCheckedBytes(TypeSize AccessSize) const {
+    return std::max<uint64_t>(getCheckedSize(AccessSize), 1);
+  }
+  static bool isStaticallyInBounds(const BoundsRecord &PtrBounds,
+                                   uint64_t FixedAccessSize, CheckKind Kind);
   void collectOperands(Instruction *I,
                        SmallVectorImpl<CheckedOperand> &Operands);
   bool instrumentTemporal(const CheckedOperand &Access);
+  CallInst *emitTagCheck(IRBuilder<> &B, const GeometryRecord &G, Value *Tagged,
+                         Value *Length, CheckKind Kind,
+                         Instruction *InsertBefore);
   Value *rawPointer(IRBuilder<> &IRB, Value *Ptr, const Twine &Name = "") {
     if (auto It = Geometries.find(Ptr);
         It != Geometries.end() && It->second.Raw)
@@ -312,8 +415,8 @@ private:
   void emitOobCheck(IRBuilder<> &IRB, Value *PtrInt, Value *Base,
                     Value *AllocSize, uint64_t FixedAccessSize,
                     Value *DynAccessSize, Instruction *InsertBefore,
-                    CheckKind Kind, Value *LastPtrInt = nullptr,
-                    CheckKind LastKind = CheckKind::Read);
+                    CheckKind Kind, const RangeCheck *Range = nullptr,
+                    Value *LastPtrInt = nullptr);
 
 #ifdef FLEXFAT_CUSTOM_CONFIG
   // Build the IR to compute (AllocSize, Base) using runtime table lookups when
@@ -412,12 +515,10 @@ FlexFatSanitizer::emitDynamicSlotMagic(IRBuilder<> &IRB, Value *PtrInt,
 
 #endif // FLEXFAT_CUSTOM_CONFIG
 
-void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
-                                    Value *Base, Value *AllocSize,
-                                    uint64_t FixedAccessSize,
-                                    Value *DynAccessSize,
-                                    Instruction *InsertBefore, CheckKind Kind,
-                                    Value *LastPtrInt, CheckKind LastKind) {
+void FlexFatSanitizer::emitOobCheck(
+    IRBuilder<> &IRB, Value *PtrInt, Value *Base, Value *AllocSize,
+    uint64_t FixedAccessSize, Value *DynAccessSize, Instruction *InsertBefore,
+    CheckKind Kind, const RangeCheck *Range, Value *LastPtrInt) {
   // The allocator reserves a trailing byte in every mode. Keep it available
   // for legal one-past escapes, but exclude it from memory accesses.
   Value *AccessBound = !isEscapeCheck(Kind)
@@ -448,32 +549,53 @@ void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
   // fails the check. Test for that only after a failure: the weights keep both
   // conditions from being merged into the hot path.
   Instruction *OobTerm = SplitBlockAndInsertIfThen(
-      IsOOB, InsertBefore, /*Unreachable=*/!LastPtrInt,
-      LastPtrInt ? MDBuilder(M.getContext()).createUnlikelyBranchWeights()
-                 : nullptr);
+      IsOOB, InsertBefore, /*Unreachable=*/!Range,
+      Range ? MDBuilder(M.getContext()).createUnlikelyBranchWeights()
+            : nullptr);
   markNoSanitize(OobTerm);
-  if (LastPtrInt) {
-    IRBuilder<> B(OobTerm);
+  auto Report = [&](Instruction *Before, Value *Pointer, Value *IsWrite,
+                    DebugLoc Loc) {
+    IRBuilder<> B(Before);
+    B.SetCurrentDebugLocation(Loc);
     B.SetNoSanitizeMetadata();
-    OobTerm = SplitBlockAndInsertIfThen(
-        B.CreateICmpNE(AllocSize, ConstantInt::getSigned(IntptrTy, -1)),
-        OobTerm, /*Unreachable=*/true);
-    markNoSanitize(OobTerm);
+    return B.CreateCall(getReportOobFn(),
+                        {Pointer, Base, AccessBound, IsWrite});
+  };
+  auto IsWrite = [&](CheckKind K) {
+    return IRB.getInt32(K == CheckKind::Write);
+  };
+  if (!Range) {
+    Report(OobTerm, PtrInt, IsWrite(Kind), IRB.getCurrentDebugLocation());
+    return;
   }
-  IRBuilder<> OobIRB(OobTerm);
-  OobIRB.SetCurrentDebugLocation(IRB.getCurrentDebugLocation());
-  OobIRB.SetNoSanitizeMetadata();
-  Value *IsWriteVal = OobIRB.getInt32(Kind == CheckKind::Write);
+
+  IRBuilder<> B(OobTerm);
+  B.SetNoSanitizeMetadata();
+  OobTerm = SplitBlockAndInsertIfThen(
+      B.CreateICmpNE(AllocSize, ConstantInt::getSigned(IntptrTy, -1)), OobTerm,
+      /*Unreachable=*/true);
+  markNoSanitize(OobTerm);
   // A range can start in bounds. The access that ends last is then out of
-  // bounds itself.
-  if (LastPtrInt) {
-    Value *LowIsOOB = OobIRB.CreateICmpUGE(Diff, AccessBound);
-    PtrInt = OobIRB.CreateSelect(LowIsOOB, PtrInt, LastPtrInt);
-    if (LastKind != Kind)
-      IsWriteVal = OobIRB.CreateSelect(
-          LowIsOOB, IsWriteVal, OobIRB.getInt32(LastKind == CheckKind::Write));
+  // bounds itself. Report the one or the other, from where it is.
+  B.SetInsertPoint(OobTerm);
+  Value *LowIsOOB = B.CreateICmpUGE(Diff, AccessBound);
+  Value *LowIsWrite = IsWrite(Range->LowAccess.Kind);
+  Value *LastIsWrite = IsWrite(Range->LastAccess.Kind);
+  DebugLoc LowLoc = Range->LowAccess.Inst->getDebugLoc();
+  DebugLoc LastLoc = Range->LastAccess.Inst->getDebugLoc();
+  // Merged calls would lose their locations.
+  if (LowLoc == LastLoc) {
+    Value *Pointer = B.CreateSelect(LowIsOOB, PtrInt, LastPtrInt);
+    if (LowIsWrite != LastIsWrite)
+      LowIsWrite = B.CreateSelect(LowIsOOB, LowIsWrite, LastIsWrite);
+    Report(OobTerm, Pointer, LowIsWrite, LowLoc)->setCannotMerge();
+    return;
   }
-  OobIRB.CreateCall(getReportOobFn(), {PtrInt, Base, AccessBound, IsWriteVal});
+  Instruction *LowTerm =
+      SplitBlockAndInsertIfThen(LowIsOOB, OobTerm, /*Unreachable=*/true);
+  markNoSanitize(LowTerm);
+  Report(LowTerm, PtrInt, LowIsWrite, LowLoc)->setCannotMerge();
+  Report(OobTerm, LastPtrInt, LastIsWrite, LastLoc)->setCannotMerge();
 }
 
 bool FlexFatSanitizer::shouldSkipInstruction(const Instruction *I) const {
@@ -924,6 +1046,19 @@ bool FlexFatSanitizer::doesIntEscape(Value *V,
   return false;
 }
 
+bool FlexFatSanitizer::isStaticallyInBounds(const BoundsRecord &PtrBounds,
+                                            uint64_t FixedAccessSize,
+                                            CheckKind Kind) {
+  if (!PtrBounds.StaticUpperBound)
+    return false;
+  // StaticUpperBound describes the requested object, not its allocation
+  // slot. The reserved trailing byte makes its exact one-past escape valid.
+  // Keep scalar point accesses at that offset dynamically checked and
+  // preserve width-aware access elision.
+  return isEscapeCheck(Kind) ? FixedAccessSize <= *PtrBounds.StaticUpperBound
+                             : FixedAccessSize < *PtrBounds.StaticUpperBound;
+}
+
 bool FlexFatSanitizer::instrumentPointerCheck(Instruction *I, Value *Ptr,
                                               uint64_t FixedAccessSize,
                                               Value *DynAccessSize,
@@ -933,17 +1068,8 @@ bool FlexFatSanitizer::instrumentPointerCheck(Instruction *I, Value *Ptr,
     return false;
   markInstrumented(I);
 
-  if (!DynAccessSize && PtrBounds.StaticUpperBound) {
-    // StaticUpperBound describes the requested object, not its allocation
-    // slot. The reserved trailing byte makes its exact one-past escape valid.
-    // Keep scalar point accesses at that offset dynamically checked and
-    // preserve width-aware access elision.
-    bool IsStaticallyValid =
-        isEscapeCheck(Kind) ? FixedAccessSize <= *PtrBounds.StaticUpperBound
-                            : FixedAccessSize < *PtrBounds.StaticUpperBound;
-    if (IsStaticallyValid)
-      return false;
-  }
+  if (!DynAccessSize && isStaticallyInBounds(PtrBounds, FixedAccessSize, Kind))
+    return false;
 
   IRBuilder<> IRB(I);
   IRB.SetNoSanitizeMetadata();
@@ -986,9 +1112,8 @@ bool FlexFatSanitizer::instrumentMemoryAccess(Instruction *I, Value *Ptr,
     return instrumentPointerCheck(I, Ptr, 0,
                                   B.CreateTypeSize(IntptrTy, AccessSize), Kind);
   }
-  uint64_t CheckedSize =
-      Options.CheckWholeAccess ? AccessSize.getFixedValue() : 0;
-  return instrumentPointerCheck(I, Ptr, CheckedSize, nullptr, Kind);
+  return instrumentPointerCheck(I, Ptr, getCheckedSize(AccessSize), nullptr,
+                                Kind);
 }
 
 std::pair<Value *, Value *>
@@ -1247,9 +1372,9 @@ void FlexFatSanitizer::collectOperands(
   }
 }
 
-// Emit an ordinary generation observation for each covered access, like
-// HWASan. Later optimization may reuse observations when no intervening
-// operation can invalidate them.
+// Emit an ordinary generation observation for an access, like HWASan. Range
+// checks have already dealt with those that share one. Later optimization may
+// reuse observations when no intervening operation can invalidate them.
 bool FlexFatSanitizer::instrumentTemporal(const CheckedOperand &Access) {
   Instruction *I = Access.Inst;
   IRBuilder<> B(I);
@@ -1271,19 +1396,31 @@ bool FlexFatSanitizer::instrumentTemporal(const CheckedOperand &Access) {
     if (!Tagged || Tagged->getPointerOperand() != Access.Pointer)
       G.Tagged = B.CreatePtrToInt(Access.Pointer, IntptrTy);
   }
+  emitTagCheck(B, G, G.Tagged, Access.Length, Access.Kind, CheckBefore);
+  I->setMetadata("flexfat.temporal", emptyMetadata());
+  return true;
+}
+
+CallInst *FlexFatSanitizer::emitTagCheck(IRBuilder<> &B,
+                                         const GeometryRecord &G, Value *Tagged,
+                                         Value *Length, CheckKind Kind,
+                                         Instruction *InsertBefore) {
   auto *Generation = B.CreateLoad(B.getInt8Ty(), G.Entry, "flexfat.generation");
   Generation->setAlignment(Align(1));
-  Value *Tag = B.CreateTrunc(B.CreateLShr(G.Tagged, 56), B.getInt8Ty());
+  Value *Tag = B.CreateTrunc(B.CreateLShr(Tagged, 56), B.getInt8Ty());
   Value *Matches = B.CreateICmpEQ(Tag, Generation);
   Value *Valid = G.ValidSlot ? B.CreateAnd(G.ValidSlot, Matches) : Matches;
   auto *Failure = SplitBlockAndInsertIfThen(
-      B.CreateNot(Valid), CheckBefore, true,
+      B.CreateNot(Valid), InsertBefore, true,
       MDBuilder(M.getContext()).createBranchWeights(1, 1048575));
   markNoSanitize(Failure);
   // Keep geometry validation and tag equality in one temporal predicate.
   Failure->getParent()->getSinglePredecessor()->getTerminator()->setMetadata(
       LLVMContext::MD_unpredictable, emptyMetadata());
+  // The insertion point may have the location of another instruction.
+  DebugLoc Loc = B.getCurrentDebugLocation();
   B.SetInsertPoint(Failure);
+  B.SetCurrentDebugLocation(Loc);
   auto Reporter = M.getOrInsertFunction(
       "__flexfat_report_temporal_v3",
       FunctionType::get(B.getVoidTy(),
@@ -1295,10 +1432,9 @@ bool FlexFatSanitizer::instrumentTemporal(const CheckedOperand &Access) {
     RF->addFnAttr(Attribute::Cold);
     RF->addFnAttr(Attribute::NoReturn);
   }
-  B.CreateCall(Reporter, {G.Tagged, Access.Length, B.getInt32(Access.Kind == CheckKind::Write),
-                          B.CreateZExt(Generation, B.getInt32Ty())});
-  I->setMetadata("flexfat.temporal", emptyMetadata());
-  return true;
+  return B.CreateCall(Reporter,
+                      {Tagged, Length, B.getInt32(Kind == CheckKind::Write),
+                       B.CreateZExt(Generation, B.getInt32Ty())});
 }
 
 /// Whether V is X - (X % Step ? X % Step : Step), a multiple of the power of
@@ -1424,11 +1560,10 @@ static uint64_t getCountIfTooSmall(ScalarEvolution &SE, const Loop *L,
 // checking each access: the range check reports an error exactly when one of
 // the checks it replaces would have. This needs an iteration count that is
 // exact, or one that is too small only when it already exceeds every slot.
-void FlexFatSanitizer::planLoopRanges(
-    Function &F, FunctionAnalysisManager &FAM,
-    ArrayRef<CheckedOperand> Operands,
-    SmallVectorImpl<ExpandedLoopRange> &Ranges,
-    SmallPtrSetImpl<Instruction *> &Covered) {
+void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
+                                      ArrayRef<CheckedOperand> Operands,
+                                      SmallVectorImpl<RangeCheck> &Ranges,
+                                      SmallPtrSetImpl<Instruction *> &Covered) {
   auto &LI = FAM.getResult<LoopAnalysis>(F);
   if (LI.empty())
     return;
@@ -1489,8 +1624,6 @@ void FlexFatSanitizer::planLoopRanges(
     AddedHelperIR = true;
   }
 
-  // Keeps every constant below well inside 64 bits.
-  constexpr uint64_t MaxConstant = 1ULL << 20;
   SCEVExpander Expander(SE, "flexfat.loop", /*PreserveLCSSA=*/false);
   for (auto &[L, Accesses] : LoopAccesses) {
     Instruction *InsertBefore = L->getLoopPreheader()->getTerminator();
@@ -1509,6 +1642,14 @@ void FlexFatSanitizer::planLoopRanges(
                                  !L->contains(Branch->getSuccessor(0)))
             : 0;
 
+    // An access is followed by the whole loop before its next iteration.
+    bool CheckTagOnce =
+        Options.hasTBI() && none_of(L->blocks(), [&](const BasicBlock *BB) {
+          return any_of(*BB, [&](const Instruction &I) {
+            return mayEndLifetime(I, TLI);
+          });
+        });
+
     SmallVector<LoopRange, 4> Groups;
     for (const CheckedOperand &Op : Accesses) {
       TypeSize Size = DL.getTypeStoreSize(Op.AccessTy);
@@ -1516,17 +1657,23 @@ void FlexFatSanitizer::planLoopRanges(
       APInt Step(64, 0);
       bool Linear = SE.getTypeSizeInBits(Start->getType()) == 64 &&
                     Op.Pointer->getType()->getPointerAddressSpace() == 0 &&
-                    !Size.isScalable() && Size.getFixedValue() <= MaxConstant;
+                    !Size.isScalable() &&
+                    Size.getFixedValue() <= MaxRangeConstant &&
+                    !(Options.hasTBI() && Size.isZero()); // Has no tag check.
       if (auto *AR = dyn_cast<SCEVAddRecExpr>(Start);
           Linear && AR && AR->getLoop() == L) {
         auto *StepC = dyn_cast<SCEVConstant>(AR->getStepRecurrence(SE));
-        Linear =
-            AR->isAffine() && StepC && StepC->getAPInt().abs().ule(MaxConstant);
+        Linear = AR->isAffine() && StepC &&
+                 StepC->getAPInt().abs().ule(MaxRangeConstant);
         if (Linear)
           Step = StepC->getAPInt();
         Start = AR->getStart();
       }
       auto *Root = dyn_cast<SCEVUnknown>(SE.getPointerBase(Start));
+      // The root may be foreign memory, which passes every check, while the
+      // slot of the access itself has been freed.
+      if (Options.hasTBI() && isDerivedFromReturnedArgument(Op.Pointer))
+        Linear = false;
       if (!Linear || !Root || !SE.isAvailableAtLoopEntry(Start, L) ||
           !Expander.isSafeToExpandAt(Start, InsertBefore)) {
         ++NumLoopRejectAddress;
@@ -1541,35 +1688,32 @@ void FlexFatSanitizer::planLoopRanges(
         continue;
       }
 
-      // Without whole-access checks, only the first byte must be in bounds.
-      int64_t Checked = Options.CheckWholeAccess ? Size.getFixedValue() : 1;
       LoopRange *Group = nullptr;
       int64_t Delta = 0;
       for (LoopRange &G : Groups) {
         if (G.Root != Root->getValue() || G.Step != Step)
           continue;
         auto Difference = SE.computeConstantDifference(Start, G.Start);
-        if (Difference && Difference->abs().ule(MaxConstant)) {
+        if (Difference && Difference->abs().ule(MaxRangeConstant)) {
           Group = &G;
           Delta = Difference->getSExtValue();
           break;
         }
       }
       if (!Group) {
-        Groups.push_back(
-            {Root->getValue(), Start, Step, 0, 0, Checked, Op, Op, {}});
+        Groups.push_back({Root->getValue(), Start, Step, {}, {}});
         Group = &Groups.back();
       }
-      if (Delta < Group->Low) {
-        Group->Low = Delta;
-        Group->LowAccess = Op;
+      Group->Bytes.add(Op, Delta, getCheckedBytes(Size));
+      // Operands are in function order, which can differ. Members execute in
+      // every iteration, so one of any two dominates the other.
+      if (Group->Members.empty() ||
+          DT.dominates(Op.Inst, Group->Members.front().Inst)) {
+        Group->Members.insert(Group->Members.begin(), Op);
+        Group->FirstOffset = Delta;
+      } else {
+        Group->Members.push_back(Op);
       }
-      if (Delta + Checked > Group->End) {
-        Group->Last = Delta;
-        Group->LastAccess = Op;
-        Group->End = Delta + Checked;
-      }
-      Group->Members.push_back(Op.Inst);
     }
     if (Groups.empty())
       continue;
@@ -1594,6 +1738,9 @@ void FlexFatSanitizer::planLoopRanges(
       };
       Value *Offset = Freeze(Expander.expandCodeFor(
           SE.removePointerBase(G.Start), IntptrTy, InsertBefore));
+      Value *First = CheckTagOnce ? B.CreateAdd(Offset, Const(G.FirstOffset),
+                                                "flexfat.loop.first")
+                                  : nullptr;
       // Bytes from the first iteration's address to the last iteration's. The
       // addresses of a long walk must not wrap around.
       uint64_t Stride = G.Step.abs().getZExtValue();
@@ -1604,14 +1751,16 @@ void FlexFatSanitizer::planLoopRanges(
       Value *Travel = B.CreateMul(Steps, Const(Stride), "flexfat.loop.travel");
       if (G.Step.isNegative())
         Offset = B.CreateSub(Offset, Travel);
-      Value *Low = B.CreateAdd(Offset, Const(G.Low), "flexfat.loop.low");
-      Value *Last = B.CreateAdd(B.CreateAdd(Offset, Travel), Const(G.Last),
-                                "flexfat.loop.last");
-      Value *Length =
-          B.CreateAdd(Travel, Const(G.End - G.Low), "flexfat.loop.length");
-      Ranges.push_back(
-          {G.Root, Low, Length, Last, InsertBefore, G.LowAccess, G.LastAccess});
-      Covered.insert_range(G.Members);
+      Value *Low = B.CreateAdd(Offset, Const(G.Bytes.Low), "flexfat.loop.low");
+      Value *Last = B.CreateAdd(B.CreateAdd(Offset, Travel),
+                                Const(G.Bytes.Last), "flexfat.loop.last");
+      Value *Length = B.CreateAdd(Travel, Const(G.Bytes.End - G.Bytes.Low),
+                                  "flexfat.loop.length");
+      Ranges.push_back({G.Root, Low, Length, Last, InsertBefore,
+                        G.Bytes.LowAccess, G.Bytes.LastAccess, G.Members,
+                        First});
+      for (const CheckedOperand &Op : G.Members)
+        Covered.insert(Op.Inst);
       ++NumLoopRangeChecks;
       NumLoopAccessesCovered += G.Members.size();
     }
@@ -1621,7 +1770,116 @@ void FlexFatSanitizer::planLoopRanges(
     markNoSanitize(I);
 }
 
-void FlexFatSanitizer::emitLoopRangeCheck(const ExpandedLoopRange &Range) {
+// Find accesses of one basic block whose addresses differ by constants. Like
+// planLoopRanges, this needs analyses that are still valid.
+//
+// Every member is certain to execute once the first is reached, so one check
+// before the first reports an error exactly when a member's own check would.
+SmallVector<AccessGroup, 0>
+FlexFatSanitizer::planAccessGroups(Function &F, FunctionAnalysisManager &FAM,
+                                   ArrayRef<CheckedOperand> Operands) {
+  auto &SE = FAM.getResult<ScalarEvolutionAnalysis>(F);
+  SmallVector<AccessGroup, 0> Groups;
+  // Groups that can still grow, least recently used first. The limit keeps
+  // large blocks linear.
+  constexpr unsigned MaxOpenGroups = 16;
+  SmallVector<unsigned, MaxOpenGroups> Open;
+  Instruction *Previous = nullptr;
+  unsigned Blockers = 0;
+  for (const CheckedOperand &Op : Operands) {
+    if (!Op.AccessTy)
+      continue;
+    // Operands are in program order. A new block, or an instruction that may
+    // not reach the next one, ends every group.
+    if (!Previous || Previous->getParent() != Op.Inst->getParent() ||
+        !isGuaranteedToTransferExecutionToSuccessor(
+            Previous->getIterator(), Op.Inst->getIterator(), UINT_MAX))
+      Open.clear();
+    else
+      Blockers += count_if(
+          make_range(Previous->getIterator(), Op.Inst->getIterator()),
+          [&](const Instruction &I) { return mayEndLifetime(I, TLI); });
+    Previous = Op.Inst;
+
+    TypeSize Size = DL.getTypeStoreSize(Op.AccessTy);
+    if (Size.isScalable() || Size.getFixedValue() > MaxRangeConstant ||
+        Op.Pointer->getType()->getPointerAddressSpace() != 0 ||
+        (Options.hasTBI() && Size.isZero()) || // Has no tag check.
+        isDefinitelyNonFlexFat(Op.Pointer))
+      continue;
+    const SCEV *Start = SE.getSCEV(Op.Pointer);
+    if (SE.getTypeSizeInBits(Start->getType()) != 64)
+      continue;
+
+    // An equal pointer base is part of a constant difference.
+    std::optional<APInt> Offset;
+    auto It = find_if(reverse(Open), [&](unsigned G) {
+      Offset = SE.computeConstantDifference(Start, Groups[G].Start);
+      return Offset && Offset->abs().ule(MaxRangeConstant);
+    });
+    unsigned Index = Groups.size();
+    if (It != Open.rend()) {
+      Index = *It;
+      Open.erase(std::next(It).base());
+    } else {
+      if (Open.size() == MaxOpenGroups)
+        Open.erase(Open.begin());
+      Groups.push_back({Start, {}});
+      Offset = APInt(64, 0);
+    }
+    Groups[Index].Members.push_back({Op, Offset->getSExtValue(), Blockers});
+    Open.push_back(Index);
+  }
+  return Groups;
+}
+
+// Emit one check before the first of the members that share a companion base,
+// and add those members to Covered. Members that need no check take no part,
+// and a lone one keeps its own.
+//
+// Scalar evolution looks through calls that return an argument, for example,
+// but the slot of such a result is recovered from the result itself. Members at
+// constant distances can therefore have different bases.
+bool FlexFatSanitizer::emitAccessGroupChecks(
+    const AccessGroup &Group, SmallPtrSetImpl<Instruction *> &Covered) {
+  if (Group.Members.size() < 2)
+    return false;
+  MapVector<Value *, SmallVector<AccessGroup::Member, 4>> MembersByBase;
+  for (const AccessGroup::Member &M : Group.Members) {
+    TypeSize Size = DL.getTypeStoreSize(M.Access.AccessTy);
+    BoundsRecord PtrBounds = getBounds(M.Access.Pointer);
+    if (!isStaticallyInBounds(PtrBounds, getCheckedSize(Size), M.Access.Kind))
+      MembersByBase[PtrBounds.CompanionBase].push_back(M);
+  }
+
+  bool Modified = false;
+  auto Const = [&](int64_t V) { return ConstantInt::getSigned(IntptrTy, V); };
+  for (const auto &[Base, Members] : MembersByBase) {
+    if (Members.size() < 2)
+      continue;
+    AccessRange Bytes;
+    SmallVector<CheckedOperand, 4> Accesses;
+    const AccessGroup::Member &First = Members.front();
+    for (const AccessGroup::Member &M : Members) {
+      TypeSize Size = DL.getTypeStoreSize(M.Access.AccessTy);
+      Bytes.add(M.Access, M.Offset - First.Offset, getCheckedBytes(Size));
+      Accesses.push_back(M.Access);
+      Covered.insert(M.Access.Inst);
+    }
+    bool CheckTagOnce =
+        Options.hasTBI() && First.Blockers == Members.back().Blockers;
+    emitRangeCheck({First.Access.Pointer, Const(Bytes.Low),
+                    Const(Bytes.End - Bytes.Low), Const(Bytes.Last),
+                    First.Access.Inst, Bytes.LowAccess, Bytes.LastAccess,
+                    Accesses, CheckTagOnce ? Const(0) : nullptr});
+    ++NumGroupChecks;
+    NumGroupAccessesCovered += Members.size();
+    Modified = true;
+  }
+  return Modified;
+}
+
+void FlexFatSanitizer::emitRangeCheck(const RangeCheck &Range) {
   BoundsRecord RootBounds = getBounds(Range.Root);
   // Scalar evolution may prove that the object is a stack or global one.
   if (RootBounds.Kind == BaseKind::NonFlexFat)
@@ -1633,8 +1891,42 @@ void FlexFatSanitizer::emitLoopRangeCheck(const ExpandedLoopRange &Range) {
   Value *BaseInt = rawPointer(B, RootBounds.CompanionBase);
   Value *Size = getBaseSize(B, RootBounds.CompanionBase, BaseInt);
   emitOobCheck(B, B.CreateAdd(RootInt, Range.Offset), BaseInt, Size, 0,
-               Range.Length, Range.InsertBefore, Range.LowAccess.Kind,
-               B.CreateAdd(RootInt, Range.Last), Range.LastAccess.Kind);
+               Range.Length, Range.InsertBefore, Range.LowAccess.Kind, &Range,
+               B.CreateAdd(RootInt, Range.Last));
+  if (!Options.hasTBI())
+    return;
+
+  // The members are in the slot of the root now, whatever happens to the object
+  // later, so their tag checks can use its geometry.
+  //
+  // If nothing can free the object before the last member, one tag check does
+  // for all of them. They have the same tag: the offsets between addresses of
+  // one slot are too small to carry into it. If it is wrong, the first member
+  // is the one to report. A generation in the slot that a member itself
+  // overwrites, with a store that starts in bounds but is too wide, goes
+  // unnoticed until the next check.
+  Value *Origin = RecoveredBaseOrigins.lookup(RootBounds.CompanionBase);
+  GeometryRecord G =
+      getTemporalGeometry(Origin ? Origin : RootBounds.CompanionBase);
+  if (!Range.First) {
+    NumTagAccessesBlocked += Range.Members.size();
+    for (const CheckedOperand &Op : Range.Members)
+      SpatialGeometry[{Op.Inst, Op.Pointer}] = G;
+    return;
+  }
+  const CheckedOperand &First = Range.Members.front();
+  B.SetInsertPoint(Range.InsertBefore);
+  B.SetCurrentDebugLocation(First.Inst->getDebugLoc());
+  Value *Tagged =
+      B.CreateAdd(B.CreatePtrToInt(Range.Root, IntptrTy), Range.First);
+  Value *Length =
+      B.CreateTypeSize(IntptrTy, DL.getTypeStoreSize(First.AccessTy));
+  emitTagCheck(B, G, Tagged, Length, First.Kind, Range.InsertBefore)
+      ->setCannotMerge();
+  for (const CheckedOperand &Op : Range.Members)
+    Op.Inst->setMetadata("flexfat.temporal", emptyMetadata());
+  ++NumRangeTagChecks;
+  NumTagAccessesCovered += Range.Members.size();
 }
 
 bool FlexFatSanitizer::instrumentFunction(Function &F,
@@ -1683,18 +1975,22 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
     return shouldSkipInstruction(Op.Inst);
   });
 
-  // A loop may free the object, so temporal modes keep every check in place.
-  SmallVector<ExpandedLoopRange, 4> LoopRanges;
+  // A slot only depends on the address, so one check is enough for the bounds
+  // even if the object is freed between two accesses.
+  SmallVector<RangeCheck, 4> LoopRanges;
+  SmallVector<AccessGroup, 0> Groups;
   SmallPtrSet<Instruction *, 16> Covered;
-  if (Options.LoopRangeChecks && !Options.hasTBI() && !F.hasOptNone()) {
-    planLoopRanges(F, FAM, Operands, LoopRanges, Covered);
+  auto RemoveCovered = [&] {
     erase_if(Operands, [&](const CheckedOperand &Op) {
       return Op.AccessTy && Covered.contains(Op.Inst);
     });
-    for (Instruction *I : Covered)
-      markInstrumented(I);
-    for (const ExpandedLoopRange &Range : LoopRanges)
-      emitLoopRangeCheck(Range);
+  };
+  if (Options.LoopRangeChecks && !F.hasOptNone()) {
+    planLoopRanges(F, FAM, Operands, LoopRanges, Covered);
+    RemoveCovered();
+    Groups = planAccessGroups(F, FAM, Operands);
+    for (const RangeCheck &Range : LoopRanges)
+      emitRangeCheck(Range);
     Modified |= !LoopRanges.empty();
   }
 
@@ -1706,6 +2002,15 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
       (void)getBounds(Ptr);
   }
 
+  for (const AccessGroup &Group : Groups)
+    Modified |= emitAccessGroupChecks(Group, Covered);
+  RemoveCovered();
+  for (Instruction *I : Covered)
+    markInstrumented(I);
+  erase_if(TemporalAccesses, [](const CheckedOperand &A) {
+    return A.Inst->hasMetadata("flexfat.temporal");
+  });
+
   for (const CheckedOperand &A : TemporalAccesses)
     if (!shouldSkipInstruction(A.Inst)) {
       BoundsRecord B = getBounds(A.Pointer);
@@ -1715,8 +2020,8 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
             getTemporalGeometry(Root ? Root : B.CompanionBase);
       }
     }
-  // Without a retained spatial check, derive temporal metadata from the actual
-  // access pointer.
+  // Without a spatial check, derive temporal metadata from the actual access
+  // pointer.
   for (const CheckedOperand &A : TemporalAccesses)
     if (!SpatialGeometry.count({A.Inst, A.Pointer}))
       (void)getTemporalGeometry(A.Pointer);
