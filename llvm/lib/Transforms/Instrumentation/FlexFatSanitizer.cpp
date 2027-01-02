@@ -110,6 +110,8 @@ struct CheckedOperand {
   /// The checks to emit. Cleared once a range check covers them.
   bool NeedsBounds = true;
   bool NeedsTag = false;
+  /// The value that Pointer is derived from, and its slot recovered from.
+  Value *SlotSource = nullptr;
   /// A pointer known to be in the same slot, if not Pointer itself.
   Value *SlotPointer = nullptr;
 };
@@ -283,7 +285,7 @@ private:
   FunctionCallee getReportOobFn();
 
   bool instrumentFunction(Function &F, FunctionAnalysisManager &FAM);
-  bool canJoinRange(const CheckedOperand &Op);
+  bool canJoinRange(CheckedOperand &Op);
   void addToRange(SmallVectorImpl<RangeCheck> &Ranges, size_t FirstOpen,
                   CheckedOperand &Op, const SCEV *Start, const APInt &Step,
                   unsigned Blockers, ScalarEvolution &SE);
@@ -868,14 +870,7 @@ BoundsRecord FlexFatSanitizer::getBounds(Value *Ptr) {
     Result = getBounds(Cast->getOperand(0));
     Result.CompanionBase =
         castBase(Result.CompanionBase, Cast->getType(), Cast);
-  } else if (auto *Select = dyn_cast<SelectInst>(Ptr);
-             Select && isa<ConstantInt>(Select->getCondition())) {
-    // Scalar evolution looks through this as well, and range checks need both
-    // to agree on the slot.
-    Result = getBounds(cast<ConstantInt>(Select->getCondition())->isOne()
-                           ? Select->getTrueValue()
-                           : Select->getFalseValue());
-  } else if (Select) {
+  } else if (auto *Select = dyn_cast<SelectInst>(Ptr)) {
     BoundsRecord TrueInfo = analyzeBounds(Select->getTrueValue());
     BoundsRecord FalseInfo = analyzeBounds(Select->getFalseValue());
     std::optional<uint64_t> StaticUpperBound =
@@ -1441,20 +1436,22 @@ static uint64_t getCountIfTooSmall(ScalarEvolution &SE, const Loop *L,
 }
 
 // Whether an access can share a check with others.
-bool FlexFatSanitizer::canJoinRange(const CheckedOperand &Op) {
-  if (!Op.AccessTy)
+bool FlexFatSanitizer::canJoinRange(CheckedOperand &Op) {
+  // Pointers that cannot be to a slot have no length.
+  if (!Op.AccessTy || !Op.Length)
     return false;
   // An access of no bytes has no tag check. Scalar evolution looks through a
   // returned argument, but the slot is recovered from the result, and may be
   // another one.
   TypeSize Size = DL.getTypeStoreSize(Op.AccessTy);
+  BoundsRecord Source = analyzeBounds(Op.Pointer);
+  Op.SlotSource = Source.CompanionBase;
   return !Size.isScalable() && !Size.isZero() &&
          Size.getFixedValue() <= MaxRangeConstant &&
          Op.Pointer->getType()->getPointerAddressSpace() == 0 &&
          DL.getIndexTypeSizeInBits(Op.Pointer->getType()) == 64 &&
          !isDerivedFromReturnedArgument(Op.Pointer) &&
-         !isStaticallyInBounds(analyzeBounds(Op.Pointer), getCheckedSize(Size),
-                               Op.Kind);
+         !isStaticallyInBounds(Source, getCheckedSize(Size), Op.Kind);
 }
 
 // Add an access to a range at a constant distance, or start a new one. Only
@@ -1467,9 +1464,13 @@ void FlexFatSanitizer::addToRange(SmallVectorImpl<RangeCheck> &Ranges,
   auto Open =
       MutableArrayRef<RangeCheck>(Ranges).drop_front(FirstOpen).take_back(16);
   auto It = find_if(reverse(Open), [&](const RangeCheck &R) {
+    // Scalar evolution can know the distance between pointers whose slots are
+    // recovered from different values, and may not be the same.
+    if (R.Step != Step || R.Members.front()->SlotSource != Op.SlotSource)
+      return false;
     // An equal pointer base is part of a constant difference.
     Distance = SE.computeConstantDifference(Start, R.Start);
-    return R.Step == Step && Distance && Distance->abs().ule(MaxRangeConstant);
+    return Distance && Distance->abs().ule(MaxRangeConstant);
   });
   bool IsNew = It == Open.rend();
   if (IsNew) {

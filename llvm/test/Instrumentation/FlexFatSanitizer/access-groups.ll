@@ -553,16 +553,13 @@ define i8 @returned_argument(ptr %p, i64 %i) {
   ret i8 %abc
 }
 
-; Scalar evolution knows which pointer is selected. The slot must be that of the
-; same pointer, or the store through %t would be checked against the slot of %s.
+; Scalar evolution knows that %s is %e, but the slot of %s is recovered from %s
+; itself. The store through %t must not be checked against it.
 define void @constant_select(ptr %p, ptr %other) {
 ; CHECK-LABEL: define void @constant_select(
-; CHECK: %flexfat.root.int = ptrtoint ptr %p to i64
-; CHECK-NOT: %flexfat.root.int{{[0-9]+}} =
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
-; ON: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 1, ptr %s
-; OFF: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 1, ptr %t
 ; CHECK: ret void
   %e = getelementptr i8, ptr %p, i64 64
@@ -573,16 +570,37 @@ define void @constant_select(ptr %p, ptr %other) {
   ret void
 }
 
-; %q always equals %p plus 4 * %i. It has a PHI for its base, but that is the
-; base of %p in every iteration.
+; It also knows that %q is %p plus the largest offset.
+define void @selected_maximum(ptr %p, i64 %x, i64 %y, i64 %z) {
+; CHECK-LABEL: define void @selected_maximum(
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: store i8 1, ptr %q
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: store i8 2, ptr %next
+; CHECK: ret void
+  %px = getelementptr i8, ptr %p, i64 %x
+  %py = getelementptr i8, ptr %p, i64 %y
+  %pz = getelementptr i8, ptr %p, i64 %z
+  %xy = icmp ugt i64 %x, %y
+  %m = select i1 %xy, i64 %x, i64 %y
+  %r = select i1 %xy, ptr %px, ptr %py
+  %zm = icmp ugt i64 %z, %m
+  %max = select i1 %zm, i64 %z, i64 %m
+  %q = select i1 %zm, ptr %pz, ptr %r
+  store i8 1, ptr %q
+  %i = add i64 %max, 1
+  %next = getelementptr i8, ptr %p, i64 %i
+  store i8 2, ptr %next
+  ret void
+}
+
+; %q always equals %p plus 4 * %i, but its slot is recovered through a PHI.
 define void @pointer_phi(ptr %p, i32 %stop) {
 ; CHECK-LABEL: define void @pointer_phi(
 ; CHECK: {{^}}loop:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
-; ON: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i32, ptr %q,
-; CHECK-NOT: __flexfat_report_oob
-; OFF: call void @__flexfat_report_oob({{.*}}, i32 0)
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; CHECK: load i32, ptr %x,
 ; CHECK: ret void
 entry:
@@ -600,4 +618,15 @@ loop:
   br i1 %more, label %loop, label %exit
 exit:
   ret void
+}
+
+; A pointer in unreachable code can be derived from itself.
+define void @unreachable_cycle() {
+; CHECK-LABEL: define void @unreachable_cycle(
+; CHECK: store i8 1, ptr %p
+  ret void
+dead:
+  %p = getelementptr i8, ptr %p, i64 4
+  store i8 1, ptr %p
+  br label %dead
 }

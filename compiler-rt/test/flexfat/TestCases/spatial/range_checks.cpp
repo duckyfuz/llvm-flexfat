@@ -164,6 +164,16 @@ FUNCTION(store_load) {
   }
   return sum;
 }
+// The accesses start at the same address, but one is twice as fast.
+FUNCTION(two_strides) {
+  char *p = base + offset;
+  long sum = 0;
+  for (long i = 0; i < n; i++) {
+    sum += p[i];
+    p[2 * i] ^= 1;
+  }
+  return sum;
+}
 FUNCTION(stencil) {
   char *p = base + offset;
   for (long i = 1; i < n - 1; i++)
@@ -280,6 +290,22 @@ FUNCTION(interleaved) {
   char *q = other + offset;
   long sum = p[1] + 3 * q[2];
   return sum + 5 * p[2] + 7 * q[0];
+}
+// The selected pointer is the largest of three, so the next address is known
+// relative to the base too. The slot of the former is that of its address.
+FUNCTION(after_largest) {
+  char *p = base;
+  unsigned long x = opaque(1L), y = opaque(2L), z = offset;
+  char *px = p + x, *py = p + y, *pz = p + z;
+  unsigned long largest = x > y ? x : y;
+  char *q = x > y ? px : py;
+  if (z > largest) {
+    largest = z;
+    q = pz;
+  }
+  q[0] = 1;
+  p[largest + 1] = 2;
+  return px[-opaque(1L)] + py[-opaque(2L)] + pz[-opaque(offset)];
 }
 int table[256];
 FUNCTION(table_lookup) {
@@ -460,6 +486,9 @@ struct Case {
       {-2, 5, 5, 8}}},
     {"store_load", store_load, {{0, "w"}, {1, "r"}}, 2,
      {{0, 31, 31}, {0, 32, 32}, {1, 31, 31}, {-1, 5, 5}, {-2, 5, 5}}},
+    // The slower access stays in bounds here.
+    {"two_strides", two_strides, {{0, "rw"}}, 2,
+     {{0, 32, 32}, {0, 33, 33}, {0, 63, 63}}},
     {"stencil", stencil, {{-1, "r"}, {0, "rw"}, {1, "r"}}, 1,
      {{0, 63, 61, 1}, {0, 64, 62, 1}, {-1, 5, 3, 1}, {-1, 2, 0, 1}}},
     {"mixed_up", mixed_up, {{0, "r", 8}, {4, "w"}}, 8,
@@ -488,6 +517,9 @@ struct Case {
     {"pointer_walk", pointer_walk, {{0, "r", 1, 4}}},
     {"interleaved", interleaved,
      {{1, "r", 1, 2}, {2, "r", 1, 1, true}, {0, "r", 1, 1, true}}},
+    {"after_largest", after_largest,
+     {{0, "w", 1, 1, false, true}, {1, "w"}}, 0,
+     {{5, 0, 1}, {61, 0, 1}, {62, 0, 1}, {63, 0, 1}, {70, 0, 1}}},
     {"table_lookup", table_lookup, {{0, "r", 1, 16}, {0, "r", 1, 16, true}}},
     {"loop_break", loop_break, {{0, "r", 1, 7}}},
     {"loop_walk", loop_walk, {{0, "r", 1, 8}}},
