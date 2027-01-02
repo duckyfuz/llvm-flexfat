@@ -287,6 +287,9 @@ private:
   void addToRange(SmallVectorImpl<RangeCheck> &Ranges, size_t FirstOpen,
                   CheckedOperand &Op, const SCEV *Start, const APInt &Step,
                   ScalarEvolution &SE);
+  using LoopAccessMap = MapVector<Loop *, SmallVector<CheckedOperand *, 8>>;
+  LoopAccessMap findLoopAccesses(Function &F, FunctionAnalysisManager &FAM,
+                                 ArrayRef<CheckedOperand *> Accesses);
   void planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
                       ArrayRef<CheckedOperand *> Accesses,
                       SmallVectorImpl<RangeCheck> &Ranges);
@@ -1455,28 +1458,19 @@ void FlexFatSanitizer::addToRange(SmallVectorImpl<RangeCheck> &Ranges,
   R.Members.push_back(&Op);
 }
 
-// Find loop accesses whose complete address range is known before the loop, and
-// expand that range in the preheader. This runs before any check is inserted,
-// while the loop analyses are still valid.
-//
-// A range is only used when every one of its accesses is certain to execute
-// once the preheader is reached. Its lowest and highest addresses are then real
-// accesses, and since a slot is contiguous, checking both is equivalent to
-// checking each access: the range check reports an error exactly when one of
-// the checks it replaces would have. This needs an iteration count that is
-// exact, or one that is too small only when it already exceeds every slot.
-void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
-                                      ArrayRef<CheckedOperand *> Accesses,
-                                      SmallVectorImpl<RangeCheck> &Ranges) {
+// Find the loops that run every iteration to its end, and their accesses that
+// execute in each one, in order of execution. Give these loops a preheader.
+// This needs no scalar evolution, so that it can be computed afterwards.
+FlexFatSanitizer::LoopAccessMap
+FlexFatSanitizer::findLoopAccesses(Function &F, FunctionAnalysisManager &FAM,
+                                   ArrayRef<CheckedOperand *> Accesses) {
   auto &LI = FAM.getResult<LoopAnalysis>(F);
   auto &DT = FAM.getResult<DominatorTreeAnalysis>(F);
-  MapVector<Loop *, SmallVector<CheckedOperand *, 8>> LoopAccesses;
+  LoopAccessMap LoopAccesses;
   for (CheckedOperand *Op : Accesses)
     if (Loop *L = LI.getLoopFor(Op->Inst->getParent()); L && L->isInnermost())
       LoopAccesses[L].push_back(Op);
 
-  // Checks that need no scalar evolution, so that preheaders can be added
-  // before it is computed.
   LoopAccesses.remove_if([&](auto &Entry) {
     auto &[L, Accesses] = Entry;
     // The latch must be the only exit, so each iteration runs to its end.
@@ -1505,14 +1499,32 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
     Modified = true;
     return false;
   });
+  return LoopAccesses;
+}
+
+// Find loop accesses whose complete address range is known before the loop, and
+// expand that range in the preheader. This runs before any check is inserted,
+// while the loop analyses are still valid.
+//
+// A range is only used when every one of its accesses is certain to execute
+// once the preheader is reached. Its lowest and highest addresses are then real
+// accesses, and since a slot is contiguous, checking both is equivalent to
+// checking each access: the range check reports an error exactly when one of
+// the checks it replaces would have. This needs an iteration count that is
+// exact, or one that is too small only when it already exceeds every slot.
+void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
+                                      ArrayRef<CheckedOperand *> Accesses,
+                                      SmallVectorImpl<RangeCheck> &Ranges) {
+  LoopAccessMap LoopAccesses = findLoopAccesses(F, FAM, Accesses);
   if (LoopAccesses.empty())
     return;
 
+  auto &DT = FAM.getResult<DominatorTreeAnalysis>(F);
   auto &SE = FAM.getResult<ScalarEvolutionAnalysis>(F);
   if (Modified) // A preheader was added.
     SE.forgetAllLoops();
 
-  SCEVExpander Expander(SE, "flexfat.loop", /*PreserveLCSSA=*/false);
+  SCEVExpander Expander(SE, "flexfat.range", /*PreserveLCSSA=*/false);
   for (auto &[L, Accesses] : LoopAccesses) {
     Instruction *InsertBefore = L->getLoopPreheader()->getTerminator();
     const SCEV *Backedges = SE.getBackedgeTakenCount(L);
@@ -1580,7 +1592,7 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
       if (Stride && MaxCount.ugt(MaxWalk / Stride))
         Steps = B.CreateBinaryIntrinsic(Intrinsic::umin, Count,
                                         B.getInt64(MaxWalk / Stride));
-      R.Travel = B.CreateMul(Steps, B.getInt64(Stride), "flexfat.loop.travel");
+      R.Travel = B.CreateMul(Steps, B.getInt64(Stride), "flexfat.range.travel");
       R.InsertBefore = InsertBefore;
       R.CheckTagOnce = CheckTagOnce;
     }
@@ -1644,11 +1656,11 @@ void FlexFatSanitizer::emitRangeCheck(const RangeCheck &Range) {
   Value *Lowest = Range.Step.isNegative()
                       ? B.CreateSub(Range.Offset, Range.Travel)
                       : Range.Offset;
-  Value *Low = B.CreateAdd(Lowest, Const(Range.Low), "flexfat.loop.low");
+  Value *Low = B.CreateAdd(Lowest, Const(Range.Low), "flexfat.range.low");
   Value *Last = B.CreateAdd(B.CreateAdd(Lowest, Range.Travel),
-                            Const(Range.Last), "flexfat.loop.last");
+                            Const(Range.Last), "flexfat.range.last");
   Value *Length = B.CreateAdd(Range.Travel, Const(Range.End - Range.Low),
-                              "flexfat.loop.length");
+                              "flexfat.range.length");
   Value *RootInt = rawPointer(B, Range.Root);
   emitOobCheck(B, B.CreateAdd(RootInt, Low), RootBounds.CompanionBase, Length,
                Range.LowAccess->Kind, &Range, B.CreateAdd(RootInt, Last));

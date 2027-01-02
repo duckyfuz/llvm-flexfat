@@ -9,7 +9,7 @@
 target triple = "aarch64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
 
-; OFF-NOT: flexfat.loop
+; OFF-NOT: flexfat.range
 
 declare void @may_exit()
 declare ptr @malloc(i64)
@@ -22,11 +22,11 @@ declare ptr @llvm.ptr.annotation.p0.p0(ptr, ptr, ptr, i32, ptr)
 ; checked width.
 define void @increment(ptr %p, i32 %n) {
 ; CHECK-LABEL: @increment(
-; CHECK: %flexfat.loop.travel = mul i64 {{.*}}, 4
-; POINT: %flexfat.loop.length = add i64 %flexfat.loop.travel, 1,
-; WHOLE: %flexfat.loop.length = add i64 %flexfat.loop.travel, 4,
+; CHECK: %flexfat.range.travel = mul i64 {{.*}}, 4
+; POINT: %flexfat.range.length = add i64 %flexfat.range.travel, 1,
+; WHOLE: %flexfat.range.length = add i64 %flexfat.range.travel, 4,
 ; CHECK-DAG: [[FIRST:%.*]] = add i64 {{.*}}, 0,
-; CHECK-DAG: [[LAST:%.*]] = add i64 {{.*}}, %flexfat.loop.last,
+; CHECK-DAG: [[LAST:%.*]] = add i64 {{.*}}, %flexfat.range.last,
 ; CHECK: icmp ne i64 {{.*}}, -1
 ; CHECK: [[LOW_IS_OOB:%.*]] = icmp uge i64
 ; CHECK: br i1 [[LOW_IS_OOB]], label %[[LOW:[0-9]+]], label %[[REST:[0-9]+]]
@@ -57,7 +57,7 @@ exit:
 ; q[-1], q[0] and q[1] share one range starting at q[-1].
 define void @stencil(ptr %p, i32 %n) {
 ; CHECK-LABEL: @stencil(
-; POINT: %flexfat.loop.length = add i64 %flexfat.loop.travel, 3,
+; POINT: %flexfat.range.length = add i64 %flexfat.range.travel, 3,
 ; CHECK: add i64 %flexfat.{{root.int|raw}}, 0,
 ; CHECK: call void @__flexfat_report_oob(
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
@@ -88,7 +88,7 @@ exit:
 ; A downward walk starts its range at the last iteration's address.
 define void @downward(ptr %p, i32 %n) {
 ; CHECK-LABEL: @downward(
-; CHECK: sub i64 {{.*}}, %flexfat.loop.travel
+; CHECK: sub i64 {{.*}}, %flexfat.range.travel
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
 ; CHECK: loop:
@@ -113,7 +113,7 @@ exit:
 define void @wide_count(ptr %p, i64 %n) {
 ; CHECK-LABEL: @wide_count(
 ; CHECK: [[COUNT:%[0-9]+]] = call i64 @llvm.umin.i64(i64 {{.*}}, i64 1099511627776)
-; CHECK: %flexfat.loop.travel = mul i64 [[COUNT]], 8
+; CHECK: %flexfat.range.travel = mul i64 [[COUNT]], 8
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK-NOT: call void @__flexfat_report_
@@ -185,7 +185,7 @@ exit:
 ; The access might never happen.
 define void @conditional(ptr %p, i1 %c, i32 %n) {
 ; CHECK-LABEL: @conditional(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: loop:
 ; CHECK: access:
 ; CHECK: call void @__flexfat_report_oob(
@@ -212,7 +212,7 @@ exit:
 ; A break can end the loop before it reaches the end of the range.
 define void @early_exit(ptr %p, i32 %n) {
 ; CHECK-LABEL: @early_exit(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: loop:
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: ret void
@@ -236,7 +236,7 @@ exit:
 ; So can a call that never returns.
 define void @call_may_exit(ptr %p, i32 %n) {
 ; CHECK-LABEL: @call_may_exit(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: loop:
 ; CHECK: call void @__flexfat_report_oob(
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 1, i32 {{.*}})
@@ -260,7 +260,7 @@ exit:
 ; Loaded indices have no known range.
 define void @indirect(ptr %p, ptr %index, i32 %n) {
 ; CHECK-LABEL: @indirect(
-; CHECK: %flexfat.loop.travel
+; CHECK: %flexfat.range.travel
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 8, i32 0, i32 {{.*}})
 ; CHECK: loop:
@@ -286,7 +286,7 @@ exit:
 ; Each iteration may visit a different object.
 define void @linked_list(ptr %head) {
 ; CHECK-LABEL: @linked_list(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: loop:
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: ret void
@@ -305,8 +305,8 @@ exit:
 ; and is too long must blame the access that ends last, in either direction.
 define void @mixed_widths(ptr %p, i32 %n) {
 ; CHECK-LABEL: @mixed_widths(
-; POINT: %flexfat.loop.last = add i64 {{.*}}, 4,
-; WHOLE: %flexfat.loop.last = add i64 {{.*}}, 0,
+; POINT: %flexfat.range.last = add i64 {{.*}}, 4,
+; WHOLE: %flexfat.range.last = add i64 {{.*}}, 0,
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: loop:
 ; CHECK-NOT: call void @__flexfat_report_
@@ -330,8 +330,8 @@ exit:
 
 define void @mixed_widths_downward(ptr %p, i32 %n) {
 ; CHECK-LABEL: @mixed_widths_downward(
-; POINT: %flexfat.loop.last = add i64 {{.*}}, 4,
-; WHOLE: %flexfat.loop.last = add i64 {{.*}}, 0,
+; POINT: %flexfat.range.last = add i64 {{.*}}, 4,
+; WHOLE: %flexfat.range.last = add i64 {{.*}}, 0,
 ; CHECK: call void @__flexfat_report_oob(
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 8, i32 0, i32 {{.*}})
 ; CHECK: loop:
@@ -404,7 +404,7 @@ exit:
 ; Here the bound is no multiple of the step.
 define void @other_remainder(ptr %p, i64 %n) {
 ; CHECK-LABEL: @other_remainder(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: loop:
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: ret void
@@ -449,7 +449,7 @@ exit:
 
 define void @step_over_near_end(ptr %p, i64 %s, i64 %n) {
 ; CHECK-LABEL: @step_over_near_end(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: loop:
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: ret void
@@ -469,8 +469,8 @@ exit:
 ; Accesses with the same start but different steps need a range each.
 define void @two_steps(ptr %p, i32 %n) {
 ; CHECK-LABEL: define void @two_steps(
-; CHECK: %flexfat.loop.travel = mul i64 {{.*}}, 1,
-; CHECK: %flexfat.loop.travel{{[0-9]+}} = mul i64 {{.*}}, 2,
+; CHECK: %flexfat.range.travel = mul i64 {{.*}}, 1,
+; CHECK: %flexfat.range.travel{{[0-9]+}} = mul i64 {{.*}}, 2,
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_oob(
 ; CHECK: call void @__flexfat_report_oob(
@@ -518,7 +518,7 @@ exit:
 ; The inner loop may never end, so the next access may not execute.
 define void @outer_loop(ptr %p, i32 %n, ptr %flag) {
 ; CHECK-LABEL: define void @outer_loop(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: {{^}}outer:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %q
@@ -546,7 +546,7 @@ exit:
 ; The same holds for a cycle with two entries.
 define void @irreducible(ptr %p, i32 %n, i1 %c, ptr %flag) {
 ; CHECK-LABEL: define void @irreducible(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: {{^}}loop:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %q
@@ -576,7 +576,7 @@ exit:
 ; The step is too large.
 define void @top_byte_step(ptr %p, i32 %n) {
 ; CHECK-LABEL: define void @top_byte_step(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: {{^}}loop:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %q
@@ -599,7 +599,7 @@ exit:
 ; The address does not have one base: scalar evolution sees the larger pointer.
 define void @larger_pointer(ptr %a, ptr %b, i32 %n) {
 ; CHECK-LABEL: define void @larger_pointer(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: {{^}}loop:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
 ; CHECK: store i8 0, ptr %q
@@ -626,7 +626,7 @@ exit:
 ; %r itself. %p may point to another object, or to memory that is not managed.
 define void @returned_argument(ptr %p, i64 %offset, i32 %n) {
 ; CHECK-LABEL: @returned_argument(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: {{^}}loop:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})
@@ -651,7 +651,7 @@ exit:
 ; The same holds for an annotation, here of a different address each time.
 define void @annotated_pointer(ptr %p, i32 %n) {
 ; CHECK-LABEL: @annotated_pointer(
-; CHECK-NOT: flexfat.loop
+; CHECK-NOT: flexfat.range
 ; CHECK: {{^}}loop:
 ; CHECK: call void @__flexfat_report_oob({{.*}}, i32 0)
 ; TAG: call void @__flexfat_report_temporal_v3({{.*}}, i64 1, i32 0, i32 {{.*}})

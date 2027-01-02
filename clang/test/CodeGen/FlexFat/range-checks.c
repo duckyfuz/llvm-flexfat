@@ -6,11 +6,11 @@
 // RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O0 -emit-llvm -o - %s | FileCheck %s --check-prefix=OFF
 
 // ON-LABEL: define {{.*}} @increment(
-// ON: flexfat.loop
+// ON: flexfat.range
 // OFF-LABEL: define {{.*}} @increment(
-// OFF-NOT: flexfat.loop
+// OFF-NOT: flexfat.range
 // OFF: call void @__flexfat_report_oob
-// OFF-NOT: flexfat.loop
+// OFF-NOT: flexfat.range
 void increment(int *p, int n) {
   for (int i = 0; i < n; i++)
     p[i] += 1;
