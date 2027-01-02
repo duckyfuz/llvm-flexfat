@@ -1,5 +1,5 @@
-; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,SPATIAL
-; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=TBI
+; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,BOTH
+; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=BOTH
 
 target triple = "aarch64-unknown-linux-gnu"
 target datalayout = "e-p:64:64-i64:64-i128:128-n32:64-S128"
@@ -141,17 +141,14 @@ define i1 @compare_integers(ptr %p, i64 %n) {
 }
 
 define void @foreign_minus_one(ptr %p, i64 %n, i1 %failed) {
-; SPATIAL-LABEL: @foreign_minus_one(
-; SPATIAL: [[OOB:%.*]] = icmp uge i64 {{.*}}, [[SIZE:%.*]], !nosanitize
-; SPATIAL: [[LIMITED:%.*]] = icmp ne i64 [[SIZE]], -1
-; SPATIAL: [[REPORT:%.*]] = and i1 [[OOB]], [[LIMITED]]
-; SPATIAL: br i1 [[REPORT]]
-; SPATIAL: call void @__flexfat_report_oob
-; SPATIAL: call void @sink
-; TBI-LABEL: @foreign_minus_one(
-; TBI-NOT: icmp ne i64 {{.*}}, -1
-; TBI: call void @__flexfat_report_oob
-; TBI: call void @sink
+; The address -1 equals the unlimited size of foreign memory.
+; BOTH-LABEL: @foreign_minus_one(
+; BOTH: [[OOB:%.*]] = icmp uge i64 {{.*}}, [[SIZE:%.*]], !nosanitize
+; BOTH: br i1 [[OOB]]{{.*}}, !prof
+; BOTH: [[LIMITED:%.*]] = icmp ne i64 [[SIZE]], -1
+; BOTH: br i1 [[LIMITED]]
+; BOTH: call void @__flexfat_report_oob
+; BOTH: call void @sink
   %q = getelementptr i8, ptr %p, i64 %n
   %r = select i1 %failed, ptr inttoptr (i64 -1 to ptr), ptr %q
   call void @sink(ptr %r)

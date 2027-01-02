@@ -706,12 +706,14 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
       Args.hasFlag(options::OPT_fsanitize_flexfat_check_interior_free,
                    options::OPT_fno_sanitize_flexfat_check_interior_free, true);
   if (DiagnoseErrors) {
-    for (const Arg *A : Args.filtered(
-             options::OPT_sanitize_flexfat_tbi_EQ,
-             options::OPT_fsanitize_flexfat_check_whole_access,
-             options::OPT_fno_sanitize_flexfat_check_whole_access,
-             options::OPT_fsanitize_flexfat_check_interior_free,
-             options::OPT_fno_sanitize_flexfat_check_interior_free)) {
+    for (const Arg *A :
+         Args.filtered(options::OPT_sanitize_flexfat_tbi_EQ,
+                       options::OPT_fsanitize_flexfat_check_whole_access,
+                       options::OPT_fno_sanitize_flexfat_check_whole_access,
+                       options::OPT_fsanitize_flexfat_range_checks,
+                       options::OPT_fno_sanitize_flexfat_range_checks,
+                       options::OPT_fsanitize_flexfat_check_interior_free,
+                       options::OPT_fno_sanitize_flexfat_check_interior_free)) {
       if (!(Kinds & SanitizerKind::FlexFat))
         D.Diag(diag::err_drv_argument_only_allowed_with)
             << A->getAsString(Args) << "-fsanitize=flexfat";
@@ -1350,12 +1352,11 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
     GPUSanitize = true;
   }
 
-  if (const Arg *A = Args.getLastArg(options::OPT_sanitize_flexfat_tbi_EQ))
-    A->render(Args, CmdArgs);
-  if (const Arg *A = Args.getLastArg(
-          options::OPT_fsanitize_flexfat_check_whole_access,
-          options::OPT_fno_sanitize_flexfat_check_whole_access))
-    A->render(Args, CmdArgs);
+  Args.addLastArg(CmdArgs, options::OPT_sanitize_flexfat_tbi_EQ);
+  Args.addLastArg(CmdArgs, options::OPT_fsanitize_flexfat_check_whole_access,
+                  options::OPT_fno_sanitize_flexfat_check_whole_access);
+  Args.addLastArg(CmdArgs, options::OPT_fsanitize_flexfat_range_checks,
+                  options::OPT_fno_sanitize_flexfat_range_checks);
 
   // Translate available CoverageFeatures to corresponding clang-cc1 flags.
   // Do it even if Sanitizers.empty() since some forms of coverage don't require
