@@ -346,8 +346,8 @@ private:
   Instruction *skipIfEmpty(Instruction *I, Value *Length);
   MDNode *emptyMetadata() { return MDNode::get(M.getContext(), {}); }
 
-  void emitOobCheck(IRBuilder<> &IRB, Value *PtrInt, Value *Base,
-                    Value *AllocSize, Value *AccessSize, CheckKind Kind,
+  void emitOobCheck(IRBuilder<> &IRB, Value *PtrInt, Value *CompanionBase,
+                    Value *AccessSize, CheckKind Kind,
                     const RangeCheck *Range = nullptr,
                     Value *LastPtrInt = nullptr);
 
@@ -359,16 +359,12 @@ private:
 
 #endif
 
-  // Helper: GEP + load from a fixed absolute base at runtime index.
-  Value *loadFromFixedTable(IRBuilder<> &IRB, uint64_t TableBase, Type *ElemTy,
-                            Value *Idx) {
-    LLVMContext &Ctx = M.getContext();
-    Type *I64Ty = Type::getInt64Ty(Ctx);
-    Value *BasePtr = IRB.CreateIntToPtr(ConstantInt::get(I64Ty, TableBase),
-                                        PointerType::getUnqual(Ctx));
-    Value *Idx64 = IRB.CreateZExtOrTrunc(Idx, I64Ty);
-    Value *GEP = IRB.CreateInBoundsGEP(ElemTy, BasePtr, {Idx64});
-    auto *Load = IRB.CreateLoad(ElemTy, GEP);
+  // Load the entry of a region from a runtime table at a fixed address.
+  Value *loadFromFixedTable(IRBuilder<> &IRB, uint64_t TableBase, Value *Idx) {
+    Value *BasePtr =
+        IRB.CreateIntToPtr(IRB.getInt64(TableBase), IRB.getPtrTy());
+    Value *GEP = IRB.CreateInBoundsGEP(IRB.getInt64Ty(), BasePtr, {Idx});
+    auto *Load = IRB.CreateLoad(IRB.getInt64Ty(), GEP);
     if (Options.hasTBI())
       Load->setMetadata(LLVMContext::MD_invariant_load, emptyMetadata());
     return Load;
@@ -413,24 +409,17 @@ FunctionCallee FlexFatSanitizer::getReportOobFn() {
 std::pair<Value *, Value *>
 FlexFatSanitizer::emitDynamicSlotMagic(IRBuilder<> &IRB, Value *PtrInt,
                                        Value *RegionIndex) {
-  LLVMContext &Ctx = M.getContext();
-  Type *I64Ty = Type::getInt64Ty(Ctx);
-  Type *I128Ty = Type::getInt128Ty(Ctx);
-
-  Value *AllocSize64 = loadFromFixedTable(IRB, kTablesBase,
-                                          I64Ty, RegionIndex);
-
-  Value *AllocSize = IRB.CreateZExtOrTrunc(AllocSize64, IntptrTy);
+  Type *I128Ty = IRB.getInt128Ty();
+  Value *AllocSize = loadFromFixedTable(IRB, kTablesBase, RegionIndex);
 
   // In custom-config mode we deliberately use the reciprocal-multiply path
   // for every class, including power-of-two sizes, so runtime and
   // instrumentation recover bases the same way.
-  Value *Magic64 = loadFromFixedTable(IRB, kTablesBase + kTablesOffset,
-                                      I64Ty, RegionIndex);
+  Value *Magic =
+      loadFromFixedTable(IRB, kTablesBase + kTablesOffset, RegionIndex);
 
   Value *Ptr128 = IRB.CreateZExt(PtrInt, I128Ty);
-  Value *Magic128 =
-      IRB.CreateZExt(IRB.CreateZExtOrTrunc(Magic64, IntptrTy), I128Ty);
+  Value *Magic128 = IRB.CreateZExt(Magic, I128Ty);
   Value *Mul128 = IRB.CreateMul(Ptr128, Magic128);
   Value *Idx128 = IRB.CreateLShr(Mul128, ConstantInt::get(I128Ty, 64));
   Value *Idx = IRB.CreateTrunc(Idx128, IntptrTy);
@@ -447,10 +436,11 @@ FlexFatSanitizer::emitDynamicSlotMagic(IRBuilder<> &IRB, Value *PtrInt,
 #endif // FLEXFAT_CUSTOM_CONFIG
 
 void FlexFatSanitizer::emitOobCheck(IRBuilder<> &IRB, Value *PtrInt,
-                                    Value *Base, Value *AllocSize,
-                                    Value *AccessSize, CheckKind Kind,
-                                    const RangeCheck *Range,
+                                    Value *CompanionBase, Value *AccessSize,
+                                    CheckKind Kind, const RangeCheck *Range,
                                     Value *LastPtrInt) {
+  Value *Base = rawPointer(IRB, CompanionBase);
+  Value *AllocSize = getBaseSize(IRB, CompanionBase, Base);
   // The allocator reserves a trailing byte in every mode. Keep it available
   // for legal one-past escapes, but exclude it from memory accesses.
   Value *AccessBound = !isEscapeCheck(Kind)
@@ -559,32 +549,17 @@ Value *FlexFatSanitizer::getRecoveredBase(Value *CompanionBase) {
     return CompanionBase;
   }
 
-  Function *F = nullptr;
-  if (auto *I = dyn_cast<Instruction>(CompanionBase))
-    F = I->getFunction();
-  else if (auto *Arg = dyn_cast<Argument>(CompanionBase))
-    F = Arg->getParent();
-  assert(F && "dynamic FlexFat roots must belong to a function");
-
-  Instruction *InsertBefore = nullptr;
-  if (auto *Invoke = dyn_cast<InvokeInst>(CompanionBase)) {
-    BasicBlock *NormalEdge =
-        SplitEdge(Invoke->getParent(), Invoke->getNormalDest());
-    assert(NormalEdge && "failed to split an invoke normal edge");
-    InsertBefore = NormalEdge->getTerminator();
-  } else if (isa<Argument>(CompanionBase)) {
-    InsertBefore = &*F->getEntryBlock().getFirstInsertionPt();
-  } else if (auto *Phi = dyn_cast<PHINode>(CompanionBase)) {
-    // Skip a landingpad as well as the PHIs. Only TBI recovers a base from a
-    // PHI, and its Linux targets never place one in a catchswitch block.
-    BasicBlock *BB = Phi->getParent();
-    BasicBlock::iterator InsertPt = BB->getFirstInsertionPt();
-    assert(InsertPt != BB->end() && "PHI block must have an insertion point");
-    InsertBefore = &*InsertPt;
-  } else if (auto *I = dyn_cast<Instruction>(CompanionBase)) {
-    InsertBefore = I->getNextNode();
-    assert(InsertBefore &&
-           "pointer root must have a following insertion point");
+  Instruction *InsertBefore;
+  if (auto *Arg = dyn_cast<Argument>(CompanionBase)) {
+    InsertBefore = &*Arg->getParent()->getEntryBlock().getFirstInsertionPt();
+  } else if (auto *Invoke = dyn_cast<InvokeInst>(CompanionBase)) {
+    InsertBefore = SplitEdge(Invoke->getParent(), Invoke->getNormalDest())
+                       ->getTerminator();
+  } else {
+    // Only TBI recovers a base from a PHI, and its Linux targets never place
+    // one in a catchswitch block.
+    InsertBefore =
+        &**cast<Instruction>(CompanionBase)->getInsertionPointAfterDef();
   }
 
   IRBuilder<> IRB(InsertBefore);
@@ -660,12 +635,9 @@ GeometryRecord FlexFatSanitizer::emitGeometry(IRBuilder<> &B, Value *Ptr) {
     G.Base = B.CreateAnd(G.Raw, Mask, "flexfat.base.int");
   } else {
     G.Index = getSafeTableIndex(B, G.Raw);
-    G.Size = B.CreateZExtOrTrunc(
-        loadFromFixedTable(B, kTablesBase, B.getInt64Ty(), G.Index), IntptrTy);
-    Value *Mask = B.CreateZExtOrTrunc(
-        loadFromFixedTable(B, kTablesBase + 3 * kTablesOffset, B.getInt64Ty(),
-                           G.Index),
-        IntptrTy);
+    G.Size = loadFromFixedTable(B, kTablesBase, G.Index);
+    Value *Mask =
+        loadFromFixedTable(B, kTablesBase + 3 * kTablesOffset, G.Index);
     Mask->setName("flexfat.mask");
     G.Base = B.CreateAnd(G.Raw, Mask, "flexfat.base.int");
   }
@@ -677,8 +649,6 @@ GeometryRecord FlexFatSanitizer::emitGeometry(IRBuilder<> &B, Value *Ptr) {
 // does not introduce temporal classification or shadow-address calculation.
 void FlexFatSanitizer::materializeTemporalGeometry(IRBuilder<> &B,
                                                    GeometryRecord &G) {
-  if (G.Entry)
-    return;
   if (!G.Managed)
     G.Managed = B.CreateICmpNE(G.Size, ConstantInt::getSigned(IntptrTy, -1),
                                "flexfat.managed");
@@ -748,10 +718,7 @@ Value *FlexFatSanitizer::getBaseSize(IRBuilder<> &B, Value *Base,
     return Size;
   if (auto G = Geometries.find(Base); G != Geometries.end())
     return G->second.Size;
-  return B.CreateZExtOrTrunc(
-      loadFromFixedTable(B, kTablesBase, B.getInt64Ty(),
-                         getSafeTableIndex(B, BaseInt)),
-      IntptrTy);
+  return loadFromFixedTable(B, kTablesBase, getSafeTableIndex(B, BaseInt));
 }
 
 Value *FlexFatSanitizer::getSafeTableIndex(IRBuilder<> &IRB, Value *PtrInt) {
@@ -1010,10 +977,7 @@ void FlexFatSanitizer::instrumentPointerCheck(const CheckedOperand &Op) {
 
   IRBuilder<> IRB(skipIfEmpty(Op.Inst, Size));
   IRB.SetNoSanitizeMetadata();
-  Value *PtrInt = rawPointer(IRB, Op.Pointer);
-  Value *Base = PtrBounds.CompanionBase;
-  Value *BaseInt = rawPointer(IRB, Base);
-  emitOobCheck(IRB, PtrInt, BaseInt, getBaseSize(IRB, Base, BaseInt), Size,
+  emitOobCheck(IRB, rawPointer(IRB, Op.Pointer), PtrBounds.CompanionBase, Size,
                Op.Kind);
 }
 
@@ -1686,9 +1650,7 @@ void FlexFatSanitizer::emitRangeCheck(const RangeCheck &Range) {
   Value *Length = B.CreateAdd(Range.Travel, Const(Range.End - Range.Low),
                               "flexfat.loop.length");
   Value *RootInt = rawPointer(B, Range.Root);
-  Value *BaseInt = rawPointer(B, RootBounds.CompanionBase);
-  Value *Size = getBaseSize(B, RootBounds.CompanionBase, BaseInt);
-  emitOobCheck(B, B.CreateAdd(RootInt, Low), BaseInt, Size, Length,
+  emitOobCheck(B, B.CreateAdd(RootInt, Low), RootBounds.CompanionBase, Length,
                Range.LowAccess->Kind, &Range, B.CreateAdd(RootInt, Last));
   if (!Options.hasTBI())
     return;
