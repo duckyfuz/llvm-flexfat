@@ -13,7 +13,7 @@
 // RUN: %run %t exact whole
 // RUN: %clangxx_flexfat -O3 -fsanitize-flexfat-check-whole-access %s -o %t
 // RUN: %run %t whole
-// RUN: %clangxx_flexfat -O3 -fno-sanitize-flexfat-loop-range-checks %s -o %t
+// RUN: %clangxx_flexfat -O3 -fno-sanitize-flexfat-range-checks %s -o %t
 // RUN: %run %t > %t.expected
 // RUN: %clangxx_flexfat -O3 %s -o %t
 // RUN: %run %t | diff %t.expected -

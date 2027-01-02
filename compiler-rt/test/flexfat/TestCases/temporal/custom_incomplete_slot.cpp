@@ -6,7 +6,7 @@
 // RUN: %run %t
 // RUN: %clangxx_flexfat -O2 %s -o %t
 // RUN: %run %t
-// RUN: %clangxx_flexfat -O2 -fno-sanitize-flexfat-loop-range-checks %s -o %t
+// RUN: %clangxx_flexfat -O2 -fno-sanitize-flexfat-range-checks %s -o %t
 // RUN: %run %t
 
 #include "../flexfat_test.h"

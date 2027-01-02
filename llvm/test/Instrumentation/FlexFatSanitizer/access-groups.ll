@@ -3,7 +3,7 @@
 ; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,ON,WHOLE --implicit-check-not='call void @__flexfat_report_oob'
 ; RUN: opt -passes='flexfat,flexfat,verify' -S %s -o %t.twice
 ; RUN: diff %t.once %t.twice
-; RUN: opt -passes='flexfat<no-loop-range-checks>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,OFF --implicit-check-not='call void @__flexfat_report_oob'
+; RUN: opt -passes='flexfat<no-range-checks>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,OFF --implicit-check-not='call void @__flexfat_report_oob'
 ; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,ON,POINT,TAG --implicit-check-not='call void @__flexfat_report_oob'
 
 ; Accesses of one basic block at constant distances from each other are checked

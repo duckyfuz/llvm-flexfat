@@ -1,7 +1,7 @@
 ; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s -o %t.once
 ; RUN: FileCheck %s --input-file=%t.once --check-prefixes=CHECK,ON --implicit-check-not='call void @__flexfat_report_'
 ; RUN: opt -passes='flexfat<tbi=last-byte>,flexfat<tbi=last-byte>,verify' -S %s | diff %t.once -
-; RUN: opt -passes='flexfat<tbi=last-byte;no-loop-range-checks>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,OFF --implicit-check-not='call void @__flexfat_report_'
+; RUN: opt -passes='flexfat<tbi=last-byte;no-range-checks>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,OFF --implicit-check-not='call void @__flexfat_report_'
 ; RUN: opt -passes='flexfat<tbi=prior-byte>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,ON --implicit-check-not='call void @__flexfat_report_'
 ; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=shadow>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,ON --implicit-check-not='call void @__flexfat_report_' %}
 ; RUN: %if !flexfat-custom-config %{ opt -passes='flexfat<tbi=packed-shadow>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,ON --implicit-check-not='call void @__flexfat_report_' %}

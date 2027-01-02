@@ -1,7 +1,7 @@
 ; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT
 ; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,WHOLE
 ; RUN: opt -passes='flexfat,flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT
-; RUN: opt -passes='flexfat<no-loop-range-checks>,verify' -S %s | FileCheck %s --check-prefix=OFF
+; RUN: opt -passes='flexfat<no-range-checks>,verify' -S %s | FileCheck %s --check-prefix=OFF
 ; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT,TAG
 
 ; Accesses that step linearly through one object are checked once, before the

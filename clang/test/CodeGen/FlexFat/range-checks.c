@@ -1,7 +1,7 @@
 // REQUIRES: aarch64-registered-target
 // Loops are checked once, before they start, unless this is disabled.
 // RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O1 -emit-llvm -o - %s | FileCheck %s --check-prefix=ON
-// RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -fno-sanitize-flexfat-loop-range-checks -O1 -emit-llvm -o - %s | FileCheck %s --check-prefix=OFF
+// RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -fno-sanitize-flexfat-range-checks -O1 -emit-llvm -o - %s | FileCheck %s --check-prefix=OFF
 // RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-tbi=last-byte -O1 -emit-llvm -o - %s | FileCheck %s --check-prefix=ON
 // RUN: %clang_cc1 -triple aarch64-linux-gnu -fsanitize=flexfat -O0 -emit-llvm -o - %s | FileCheck %s --check-prefix=OFF
 

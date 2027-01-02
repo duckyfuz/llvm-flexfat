@@ -7,7 +7,7 @@
 //
 // RUN: %clangxx_flexfat -O1 -pthread %s -o %t
 // RUN: %run %t exact
-// RUN: %clangxx_flexfat -O3 -pthread -fno-sanitize-flexfat-loop-range-checks %s -o %t
+// RUN: %clangxx_flexfat -O3 -pthread -fno-sanitize-flexfat-range-checks %s -o %t
 // RUN: %run %t > %t.expected
 // RUN: %clangxx_flexfat -O3 -pthread %s -o %t
 // RUN: %run %t | diff %t.expected -

@@ -791,7 +791,7 @@ static void addSanitizers(const Triple &TargetTriple,
     FlexFatSanitizerOptions FlexFatOpts;
     FlexFatOpts.TBI = CodeGenOpts.getSanitizeFlexFatTBI();
     FlexFatOpts.CheckWholeAccess = CodeGenOpts.SanitizeFlexFatCheckWholeAccess;
-    FlexFatOpts.LoopRangeChecks = CodeGenOpts.SanitizeFlexFatLoopRangeChecks;
+    FlexFatOpts.RangeChecks = CodeGenOpts.SanitizeFlexFatRangeChecks;
 
     FlexFatSanitizerOptions SetupOpts = FlexFatOpts;
     SetupOpts.InternalModuleSetupOnly_ = true;

@@ -995,8 +995,8 @@ Expected<FlexFatSanitizerOptions> parseFlexFatPassOptions(StringRef Params) {
     } else if (Param == "whole-access") {
       Result.CheckWholeAccess = true;
       continue;
-    } else if (Param == "no-loop-range-checks") {
-      Result.LoopRangeChecks = false;
+    } else if (Param == "no-range-checks") {
+      Result.RangeChecks = false;
       continue;
     }
     return make_error<StringError>(

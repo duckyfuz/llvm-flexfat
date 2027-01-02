@@ -1761,7 +1761,7 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
   // A slot only depends on the address, so one check is enough for the bounds
   // even if the object is freed between two accesses.
   SmallVector<RangeCheck, 0> Ranges;
-  if (Options.LoopRangeChecks && !F.hasOptNone()) {
+  if (Options.RangeChecks && !F.hasOptNone()) {
     SmallVector<CheckedOperand *, 16> Accesses;
     for (CheckedOperand &Op : Operands)
       if (canJoinRange(Op))
