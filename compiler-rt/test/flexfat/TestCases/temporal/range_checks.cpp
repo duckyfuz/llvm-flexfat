@@ -87,7 +87,7 @@ __attribute__((noinline)) static int wait_asm(const int *flag, int i) {
 #define WAIT_PURE(I) result = wait_pure(&ready, I)
 #define WAIT_ASM(I) result = wait_asm(&ready, I)
 static void *free_later(void *) {
-  usleep(100000);
+  usleep(300000); // Enough to reach the first access.
   free(victim);
   __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
   return nullptr;

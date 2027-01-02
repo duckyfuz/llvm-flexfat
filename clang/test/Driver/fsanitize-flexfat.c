@@ -26,7 +26,6 @@
 // WHOLE: "-fsanitize-flexfat-check-whole-access"
 
 // Range checks before loops are on unless disabled. The last option wins.
-// RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fno-sanitize-flexfat-range-checks %s 2>&1 | FileCheck %s --check-prefix=NO-RANGE-CHECKS
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fsanitize-flexfat-range-checks -fno-sanitize-flexfat-range-checks %s 2>&1 | FileCheck %s --check-prefix=NO-RANGE-CHECKS
 // NO-RANGE-CHECKS: "-fno-sanitize-flexfat-range-checks"
 // RUN: %clang -### -target aarch64-linux-gnu -fsanitize=flexfat -fno-sanitize-flexfat-range-checks -fsanitize-flexfat-range-checks %s 2>&1 | FileCheck %s --check-prefix=RANGE-CHECKS

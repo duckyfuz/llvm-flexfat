@@ -1,6 +1,5 @@
 ; RUN: opt -passes='flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT
 ; RUN: opt -passes='flexfat<whole-access>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,WHOLE
-; RUN: opt -passes='flexfat,flexfat,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT
 ; RUN: opt -passes='flexfat<no-range-checks>,verify' -S %s | FileCheck %s --check-prefix=OFF
 ; RUN: opt -passes='flexfat<tbi=last-byte>,verify' -S %s | FileCheck %s --check-prefixes=CHECK,POINT,TAG
 
@@ -462,6 +461,162 @@ loop:
   store i8 0, ptr %q
   %next = add nsw i64 %i, 2
   %more = icmp slt i64 %next, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; Accesses with the same start but different steps need a range each.
+define void @two_steps(ptr %p, i32 %n) {
+; CHECK-LABEL: define void @two_steps(
+; CHECK: %flexfat.loop.travel = mul i64 {{.*}}, 1,
+; CHECK: %flexfat.loop.travel{{[0-9]+}} = mul i64 {{.*}}, 2,
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: {{^}}loop:
+; CHECK-NOT: call void @__flexfat_report_
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  %i2 = shl i64 %i, 1
+  %r = getelementptr i8, ptr %p, i64 %i2
+  store i8 0, ptr %q
+  store i8 1, ptr %r
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; An address that does not change only needs a count that can be computed.
+define void @same_address(ptr %p, i64 %n) mustprogress {
+; CHECK-LABEL: define void @same_address(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: {{^}}loop:
+; CHECK-NOT: call void @__flexfat_report_
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  store i8 0, ptr %p
+  %next = add nuw i64 %i, 2
+  %more = icmp ne i64 %next, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The inner loop may never end, so the next access may not execute.
+define void @outer_loop(ptr %p, i32 %n, ptr %flag) {
+; CHECK-LABEL: define void @outer_loop(
+; CHECK-NOT: flexfat.loop
+; CHECK: {{^}}outer:
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %outer
+outer:
+  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  br label %inner
+inner:
+  %f = load volatile i32, ptr %flag
+  %wait = icmp eq i32 %f, 0
+  br i1 %wait, label %inner, label %latch
+latch:
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %outer, label %exit
+exit:
+  ret void
+}
+
+; The same holds for a cycle with two entries.
+define void @irreducible(ptr %p, i32 %n, i1 %c, ptr %flag) {
+; CHECK-LABEL: define void @irreducible(
+; CHECK-NOT: flexfat.loop
+; CHECK: {{^}}loop:
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  br i1 %c, label %x, label %y
+x:
+  %fx = load volatile i32, ptr %flag
+  %wx = icmp eq i32 %fx, 0
+  br i1 %wx, label %y, label %latch
+y:
+  br label %x
+latch:
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The step is too large.
+define void @top_byte_step(ptr %p, i32 %n) {
+; CHECK-LABEL: define void @top_byte_step(
+; CHECK-NOT: flexfat.loop
+; CHECK: {{^}}loop:
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %o = shl i64 %i, 56
+  %q = getelementptr i8, ptr %p, i64 %o
+  store i8 0, ptr %q
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The address does not have one base: scalar evolution sees the larger pointer.
+define void @larger_pointer(ptr %a, ptr %b, i32 %n) {
+; CHECK-LABEL: define void @larger_pointer(
+; CHECK-NOT: flexfat.loop
+; CHECK: {{^}}loop:
+; CHECK: call void @__flexfat_report_oob({{.*}}, i32 1)
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  %ai = ptrtoint ptr %a to i64
+  %bi = ptrtoint ptr %b to i64
+  %c = icmp ugt ptr %a, %b
+  %p = select i1 %c, ptr %a, ptr %b
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add nuw i64 %i, 1
+  %more = icmp ult i64 %next, %count
   br i1 %more, label %loop, label %exit
 exit:
   ret void

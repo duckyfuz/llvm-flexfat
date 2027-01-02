@@ -283,6 +283,140 @@ exit:
   ret void
 }
 
+; The counter can wrap around after 32767 iterations. Their accesses can still
+; be in one slot.
+define void @ult_step_2_few_bytes(ptr %p, i16 %n) mustprogress {
+; CHECK-LABEL: define void @ult_step_2_few_bytes(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i16 [ 0, %entry ], [ %next, %loop ]
+  %q = phi ptr [ %p, %entry ], [ %q.next, %loop ]
+  store i8 0, ptr %q
+  %q.next = getelementptr i8, ptr %q, i64 1
+  %next = add nuw i16 %i, 2
+  %more = icmp ult i16 %next, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; Each bound ends the loop. Only the count of the first one is exact.
+define void @two_bounds(ptr %p, i64 %n, i64 %m) mustprogress {
+; CHECK-LABEL: define void @two_bounds(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %j = phi i64 [ 0, %entry ], [ %jnext, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add nuw i64 %i, 1
+  %jnext = add nuw i64 %j, 3
+  %a = icmp ult i64 %next, %n
+  %b = icmp ne i64 %jnext, %m
+  %more = and i1 %a, %b
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The loop may start close to the largest value.
+define void @ult_step_2_from_far(ptr %p, i64 %s0, i64 %n) mustprogress {
+; CHECK-LABEL: define void @ult_step_2_from_far(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  %s = or i64 %s0, 2
+  br label %loop
+loop:
+  %i = phi i64 [ %s, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add nuw i64 %i, 2
+  %more = icmp ult i64 %next, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; This is only a multiple of the step for a step of two.
+define void @ne_step_4_combined_remainder(ptr %p, i64 %n) mustprogress {
+; CHECK-LABEL: define void @ne_step_4_combined_remainder(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  %neg = or i64 %n, -4
+  %end = add i64 %neg, %n
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add nuw i64 %i, 4
+  %more = icmp ne i64 %next, %end
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The end is a multiple of the step, but the start may not be one.
+define void @ne_step_4_unaligned_start(ptr %p, i64 %n, i64 %s) mustprogress {
+; CHECK-LABEL: define void @ne_step_4_unaligned_start(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  %rem = and i64 %n, 3
+  %none = icmp eq i64 %rem, 0
+  %left = select i1 %none, i64 4, i64 %rem
+  %end = sub i64 %n, %left
+  br label %loop
+loop:
+  %i = phi i64 [ %s, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add nuw i64 %i, 4
+  %more = icmp ne i64 %next, %end
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The count does not fit into 64 bits.
+define void @wide_counter(ptr %p, i128 %n) {
+; CHECK-LABEL: define void @wide_counter(
+; CHECK: loop:
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i128 [ 0, %entry ], [ %next, %loop ]
+  %q = phi ptr [ %p, %entry ], [ %q.next, %loop ]
+  store i8 0, ptr %q
+  %q.next = getelementptr i8, ptr %q, i64 1
+  %next = add i128 %i, 1
+  %more = icmp ne i128 %next, %n
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
 ;; The count is exact: one check before the loop is enough.
 
 define void @sgt_step_minus_1(ptr %p, i64 %s, i64 %n) mustprogress {
@@ -386,6 +520,48 @@ loop:
   store i8 0, ptr %q
   %next = getelementptr inbounds i8, ptr %q, i64 16
   %more = icmp ne ptr %next, %end
+  br i1 %more, label %loop, label %exit
+exit:
+  ret void
+}
+
+; The loop ends if the condition is true.
+define void @eq_exit(ptr %p, i64 %n) {
+; CHECK-LABEL: define void @eq_exit(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: loop:
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add i64 %i, 1
+  %done = icmp eq i64 %next, %n
+  br i1 %done, label %exit, label %loop
+exit:
+  ret void
+}
+
+; The bound is on the left.
+define void @ugt_swapped(ptr %p, i64 %n) {
+; CHECK-LABEL: define void @ugt_swapped(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: call void @__flexfat_report_oob(
+; CHECK: loop:
+; CHECK: store i8 0, ptr %q
+; CHECK: ret void
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %q = getelementptr i8, ptr %p, i64 %i
+  store i8 0, ptr %q
+  %next = add i64 %i, 1
+  %more = icmp ugt i64 %n, %next
   br i1 %more, label %loop, label %exit
 exit:
   ret void
