@@ -10,7 +10,6 @@
 #include "llvm/Transforms/Instrumentation/FlexFatSanitizer.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
-#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -122,17 +121,16 @@ struct CheckedOperand {
 struct RangeCheck {
   const SCEV *Start; // Address of the first access. Only valid while planning.
   APInt Step;
-  unsigned Blockers; // Instructions before it that may end a lifetime.
   Value *Root;
   Value *Offset; // Start, relative to Root.
   Value *Travel; // Distance between the first and the last iteration.
   Instruction *InsertBefore;
-  bool CheckTagOnce = true;                      // Nothing can free the object.
+  bool CheckTagOnce = false;                     // Nothing can free the object.
   SmallVector<CheckedOperand *, 4> Members = {}; // In order of execution.
   // The bytes that one iteration covers, relative to the first access.
-  int64_t Low = 0;                            // Lowest access start.
+  int64_t Low = INT64_MAX;                    // Lowest access start.
   int64_t Last = 0;                           // Start of the one ending last.
-  int64_t End = 0;                            // End of the last checked byte.
+  int64_t End = INT64_MIN;                    // End of the last checked byte.
   const CheckedOperand *LowAccess = nullptr;  // The access at Low.
   const CheckedOperand *LastAccess = nullptr; // The access at Last.
 };
@@ -288,12 +286,11 @@ private:
   bool canJoinRange(CheckedOperand &Op);
   void addToRange(SmallVectorImpl<RangeCheck> &Ranges, size_t FirstOpen,
                   CheckedOperand &Op, const SCEV *Start, const APInt &Step,
-                  unsigned Blockers, ScalarEvolution &SE);
+                  ScalarEvolution &SE);
   void planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
                       ArrayRef<CheckedOperand *> Accesses,
                       SmallVectorImpl<RangeCheck> &Ranges);
-  void planBlockRanges(Function &F, FunctionAnalysisManager &FAM,
-                       ArrayRef<CheckedOperand *> Accesses,
+  void planBlockRanges(ScalarEvolution &SE, ArrayRef<CheckedOperand *> Accesses,
                        SmallVectorImpl<RangeCheck> &Ranges);
   void emitRangeCheck(const RangeCheck &Range);
   /// The width to check, or zero to check only the start address.
@@ -1459,7 +1456,7 @@ bool FlexFatSanitizer::canJoinRange(CheckedOperand &Op) {
 void FlexFatSanitizer::addToRange(SmallVectorImpl<RangeCheck> &Ranges,
                                   size_t FirstOpen, CheckedOperand &Op,
                                   const SCEV *Start, const APInt &Step,
-                                  unsigned Blockers, ScalarEvolution &SE) {
+                                  ScalarEvolution &SE) {
   std::optional<APInt> Distance;
   auto Open =
       MutableArrayRef<RangeCheck>(Ranges).drop_front(FirstOpen).take_back(16);
@@ -1475,23 +1472,22 @@ void FlexFatSanitizer::addToRange(SmallVectorImpl<RangeCheck> &Ranges,
   bool IsNew = It == Open.rend();
   if (IsNew) {
     Value *Zero = ConstantInt::get(IntptrTy, 0);
-    Ranges.push_back({Start, Step, Blockers, Op.Pointer, Zero, Zero, Op.Inst});
+    Ranges.push_back({Start, Step, Op.Pointer, Zero, Zero, Op.Inst});
+    Distance = APInt(64, 0);
   }
   RangeCheck &R = IsNew ? Ranges.back() : *It;
-  int64_t Low = IsNew ? 0 : Distance->getSExtValue();
+  int64_t Low = Distance->getSExtValue();
   int64_t End = Low + std::max<uint64_t>(
                           getCheckedSize(DL.getTypeStoreSize(Op.AccessTy)), 1);
-  if (IsNew || Low < R.Low) {
+  if (Low < R.Low) {
     R.Low = Low;
     R.LowAccess = &Op;
   }
-  if (IsNew || End > R.End) {
+  if (End > R.End) {
     R.Last = Low;
     R.End = End;
     R.LastAccess = &Op;
   }
-  // No instruction since the first member may end a lifetime.
-  R.CheckTagOnce = R.Blockers == Blockers;
   R.Members.push_back(&Op);
 }
 
@@ -1517,7 +1513,6 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
 
   // Checks that need no scalar evolution, so that preheaders can be added
   // before it is computed.
-  bool AddedPreheader = false;
   LoopAccesses.remove_if([&](auto &Entry) {
     auto &[L, Accesses] = Entry;
     // The latch must be the only exit, so each iteration runs to its end.
@@ -1541,19 +1536,17 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
     });
     if (L->getLoopPreheader())
       return false;
-    bool Added =
-        InsertPreheaderForLoop(L, &DT, &LI, nullptr, /*PreserveLCSSA=*/false);
-    AddedPreheader |= Added;
-    return !Added;
+    if (!InsertPreheaderForLoop(L, &DT, &LI, nullptr, /*PreserveLCSSA=*/false))
+      return true;
+    Modified = true;
+    return false;
   });
   if (LoopAccesses.empty())
     return;
 
   auto &SE = FAM.getResult<ScalarEvolutionAnalysis>(F);
-  if (AddedPreheader) {
+  if (Modified) // A preheader was added.
     SE.forgetAllLoops();
-    Modified = true;
-  }
 
   SCEVExpander Expander(SE, "flexfat.loop", /*PreserveLCSSA=*/false);
   for (auto &[L, Accesses] : LoopAccesses) {
@@ -1565,10 +1558,9 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
       continue;
     auto *Branch = dyn_cast<BranchInst>(L->getLoopLatch()->getTerminator());
     uint64_t CountIfTooSmall =
-        Branch && Branch->isConditional()
-            ? getCountIfTooSmall(SE, L, Branch->getCondition(),
-                                 !L->contains(Branch->getSuccessor(0)))
-            : 0;
+        Branch ? getCountIfTooSmall(SE, L, Branch->getCondition(),
+                                    !L->contains(Branch->getSuccessor(0)))
+               : 0;
 
     size_t FirstRange = Ranges.size();
     for (CheckedOperand *Op : Accesses) {
@@ -1586,13 +1578,12 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
       // An address that does not change needs no exact count. Any other access
       // must leave the largest slot before the count can be wrong.
       if (!isa<SCEVUnknown>(SE.getPointerBase(Start)) ||
-          !SE.isAvailableAtLoopEntry(Start, L) ||
           !Expander.isSafeToExpandAt(Start, InsertBefore) ||
-          (!Step.isZero() && CountIfTooSmall != UINT64_MAX &&
+          (!Step.isZero() &&
            SaturatingMultiply(CountIfTooSmall, Step.abs().getZExtValue()) <
                MaxSlotSize))
         continue;
-      addToRange(Ranges, FirstRange, *Op, Start, Step, /*Blockers=*/0, SE);
+      addToRange(Ranges, FirstRange, *Op, Start, Step, SE);
       Op->NeedsBounds = false;
     }
     if (Ranges.size() == FirstRange)
@@ -1640,14 +1631,11 @@ void FlexFatSanitizer::planLoopRanges(Function &F, FunctionAnalysisManager &FAM,
 //
 // Every member is certain to execute once the first is reached, so one check
 // before the first reports an error exactly when a member's own check would.
-void FlexFatSanitizer::planBlockRanges(Function &F,
-                                       FunctionAnalysisManager &FAM,
+void FlexFatSanitizer::planBlockRanges(ScalarEvolution &SE,
                                        ArrayRef<CheckedOperand *> Accesses,
                                        SmallVectorImpl<RangeCheck> &Ranges) {
-  auto &SE = FAM.getResult<ScalarEvolutionAnalysis>(F);
   size_t FirstRange = Ranges.size(), FirstOpen = FirstRange;
   Instruction *Previous = nullptr;
-  unsigned Blockers = 0;
   for (CheckedOperand *Op : Accesses) {
     if (!Op->NeedsBounds)
       continue;
@@ -1657,13 +1645,9 @@ void FlexFatSanitizer::planBlockRanges(Function &F,
         !isGuaranteedToTransferExecutionToSuccessor(
             Previous->getIterator(), Op->Inst->getIterator(), UINT_MAX))
       FirstOpen = Ranges.size();
-    else
-      Blockers += count_if(
-          make_range(Previous->getIterator(), Op->Inst->getIterator()),
-          [&](const Instruction &I) { return mayEndLifetime(I, TLI); });
     Previous = Op->Inst;
     addToRange(Ranges, FirstOpen, *Op, SE.getSCEV(Op->Pointer), APInt(64, 0),
-               Blockers, SE);
+               SE);
   }
 
   // A lone access keeps its own check.
@@ -1671,6 +1655,11 @@ void FlexFatSanitizer::planBlockRanges(Function &F,
       remove_if(drop_begin(Ranges, FirstRange),
                 [](const RangeCheck &R) { return R.Members.size() < 2; }),
       Ranges.end());
+  for (RangeCheck &R : drop_begin(Ranges, FirstRange))
+    R.CheckTagOnce =
+        none_of(make_range(R.InsertBefore->getIterator(),
+                           R.Members.back()->Inst->getIterator()),
+                [&](const Instruction &I) { return mayEndLifetime(I, TLI); });
 }
 
 void FlexFatSanitizer::emitRangeCheck(const RangeCheck &Range) {
@@ -1769,7 +1758,8 @@ bool FlexFatSanitizer::instrumentFunction(Function &F,
         Accesses.push_back(&Op);
     if (!Accesses.empty()) {
       planLoopRanges(F, FAM, Accesses, Ranges);
-      planBlockRanges(F, FAM, Accesses, Ranges);
+      planBlockRanges(FAM.getResult<ScalarEvolutionAnalysis>(F), Accesses,
+                      Ranges);
     }
   }
 
